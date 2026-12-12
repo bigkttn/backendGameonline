@@ -1,0 +1,40 @@
+# WorkSpace Town - Caddy Reverse Proxy with Automatic HTTPS
+#
+# Why HTTPS is required:
+# Browsers block navigator.mediaDevices.getUserMedia() (mic) and
+# navigator.mediaDevices.getDisplayMedia() (screen share) on non-HTTPS origins
+# (except localhost). Caddy provisions and renews Let's Encrypt TLS
+# certificates automatically when APP_DOMAIN is set to your public domain.
+#
+# Usage:
+#   Set APP_DOMAIN=office.yourcompany.com in .env (and point DNS A record to your VPS).
+#   Defaults to `localhost` (local internal TLS) if APP_DOMAIN is not set.
+
+{$APP_DOMAIN:localhost} {
+	encode zstd gzip
+
+	# WebSocket signaling & real-time presence (/ws)
+	# Caddy v2 handles WebSocket Upgrade headers automatically in reverse_proxy.
+	handle /ws* {
+		reverse_proxy app:3001
+	}
+
+	# REST API & built frontend SPA served by Rust Axum on port 3001
+	handle {
+		reverse_proxy app:3001
+	}
+}
+
+# ---------------------------------------------------------------------------
+# Optional: Self-hosted LiveKit SFU WebSocket reverse proxy (TLS)
+# ---------------------------------------------------------------------------
+# If using `docker compose --profile selfhost-livekit up -d`, uncomment the
+# block below, point livekit.yourcompany.com DNS A record to the same VPS,
+# and set in .env:
+#   LIVEKIT_URL=wss://livekit.yourcompany.com
+#   LIVEKIT_API_KEY=devkey
+#   LIVEKIT_API_SECRET=<matching secret from deploy/livekit.yaml>
+#
+# livekit.yourcompany.com {
+# 	reverse_proxy livekit:7880
+# }

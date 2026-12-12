@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234F46E5'/%3E%3Cpath d='M9 24V10a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v14M13 13h2m2 0h2m-6 4h2m2 0h2m-4 7v-4h2v4' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E"
+    />
+    <title>WorkSpace Town — Virtual WFH Office &amp; Attendance</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&family=Outfit:wght@600;700&family=Work+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-[#0F172A] text-[#F8FAFC] antialiased selection:bg-indigo-500/40 selection:text-white overflow-hidden">
+    <div id="app" class="relative w-screen h-dvh overflow-hidden">
+      <!-- 3D / 2D Virtual Office Canvas Mount -->
+      <main
+        id="game-stage"
+        class="absolute inset-0 w-full h-full"
+        aria-label="WorkSpace Town Virtual Office"
+      ></main>
+
+      <!-- Non-overlapping Safe-Area HUD Shell -->
+      <div class="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between gap-2 ws-safe-shell">
+        <!-- Top Attendance & Status Bar -->
+        <header id="attendance-bar-root" class="pointer-events-none shrink-0"></header>
+
+        <!-- Middle Lane: Toasts (top-left) + Minimap/Joystick (bottom-left) + Collapsible Discord Sidebar (right) -->
+        <div class="pointer-events-none relative flex-1 min-h-0 flex justify-between items-stretch gap-2">
+          <div class="pointer-events-none flex flex-col justify-end items-start gap-2 min-w-0">
+            <div id="joystick-root" class="pointer-events-none hidden"></div>
+            <div id="minimap-root" class="pointer-events-none"></div>
+          </div>
+
+          <!-- Accessible Live Toast Region (never overlaps top bar or center modal) -->
+          <div
+            id="toast-root"
+            aria-live="polite"
+            aria-atomic="false"
+            class="pointer-events-none absolute top-0 left-0 z-30 flex flex-col items-start gap-2 w-full max-w-xs"
+          ></div>
+
+          <!-- Collapsible Right Discord-style Sidebar -->
+          <aside id="sidebar-root" class="pointer-events-none h-full max-h-full flex items-stretch ml-auto"></aside>
+        </div>
+
+        <!-- Bottom Floating Interact Prompt + Media & Quick-Jump Dock + Screen Share Stage -->
+        <div class="pointer-events-none shrink-0 flex flex-col items-center gap-2">
+          <div id="interact-prompt-root" class="pointer-events-none hidden"></div>
+          <footer id="media-dock-root" class="pointer-events-none w-full flex flex-col items-center gap-2"></footer>
+        </div>
+      </div>
+
+      <!-- Modal Layers -->
+      <div id="auth-modal-root" class="fixed inset-0 z-40 hidden"></div>
+      <div id="history-modal-root" class="fixed inset-0 z-40 hidden"></div>
+      <div id="room-modal-root" class="fixed inset-0 z-40 hidden"></div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

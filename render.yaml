@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: workspace-town-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./deploy/Dockerfile.backend
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "3001"
+      - key: FRONTEND_DIST
+        value: /app/frontend/dist
+      - key: DATABASE_URL
+        value: sqlite:///tmp/workspace.db?mode=rwc
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN
+        value: "*"
+      - key: AI_BOTS_ENABLED
+        value: "true"

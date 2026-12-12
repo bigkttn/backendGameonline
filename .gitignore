@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+frontend/node_modules/
+frontend/dist/
+target/
+backend/target/
+
+# Environment & local databases
+.env
+.env.local
+**/.env.local
+.vercel/
+**/.vercel/
+*.db
+*.db-shm
+*.db-wal
+workspace.db*
+data/
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db
