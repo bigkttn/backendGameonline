@@ -5,11 +5,13 @@ import type {
   WorkStatus,
 } from "../types/protocol";
 import { Icons, makeIcon } from "./icons";
+import { getWorkTypeMeta } from "./workTypeMeta";
 
 export interface SidebarActions {
   onFocusPlayer(userId: string): void;
   onSendChat(zone: string, content: string): void;
   onInputFocusChange(focused: boolean): void;
+  onStateChange?: (open: boolean, onlineCount: number, unreadCount: number) => void;
 }
 
 const ZONE_LABELS: Record<string, string> = {
@@ -17,7 +19,7 @@ const ZONE_LABELS: Record<string, string> = {
   work_zone: "โซนทำงาน",
   meeting_a: "ห้องประชุม A",
   meeting_b: "ห้องประชุม B",
-  lounge: "คาเฟ่ & พักผ่อน",
+  lounge: "คาเฟ่",
   global: "ทั้งออฟฟิศ",
 };
 
@@ -51,12 +53,13 @@ export class Sidebar {
   private root: HTMLElement;
   private actions: SidebarActions;
 
-  private collapsed =
-    typeof window !== "undefined" ? window.innerWidth < 1024 : false;
-  private userToggledCollapse = false;
+  // Start tucked away cleanly so players see an open game world; 1-tap Top-Right button opens it!
+  private collapsed = true;
+  private activeTab: "chat" | "members" = "chat";
   private selfUserId = "";
   private currentZone = "reception";
   private chatScope: "global" | "zone" = "global";
+  private unreadCount = 0;
 
   private players: PlayerPresence[] = [];
   private teamSummaries = new Map<string, DailySummary>();
@@ -64,8 +67,10 @@ export class Sidebar {
   private lastRosterKey = "";
 
   private panelEl: HTMLElement | null = null;
-  private collapseBtn: HTMLButtonElement | null = null;
-  private rosterCountEl: HTMLElement | null = null;
+  private chatTabBtn: HTMLButtonElement | null = null;
+  private membersTabBtn: HTMLButtonElement | null = null;
+  private chatViewEl: HTMLElement | null = null;
+  private membersViewEl: HTMLElement | null = null;
   private rosterListEl: HTMLElement | null = null;
   private chatListEl: HTMLElement | null = null;
   private globalTabBtn: HTMLButtonElement | null = null;
@@ -75,14 +80,24 @@ export class Sidebar {
     this.root = root;
     this.actions = actions;
     this.buildShell();
-    window.addEventListener("resize", () => {
-      if (this.userToggledCollapse) return;
-      const shouldCollapse = window.innerWidth < 1024;
-      if (shouldCollapse !== this.collapsed) {
-        this.collapsed = shouldCollapse;
-        this.syncCollapsed();
-      }
-    });
+  }
+
+  isOpen(): boolean {
+    return !this.collapsed;
+  }
+
+  toggle(): boolean {
+    this.setOpen(this.collapsed);
+    return !this.collapsed;
+  }
+
+  setOpen(open: boolean): void {
+    this.collapsed = !open;
+    if (open) {
+      this.unreadCount = 0;
+    }
+    this.syncCollapsed();
+    this.emitState();
   }
 
   setSelfUserId(userId: string): void {
@@ -103,6 +118,7 @@ export class Sidebar {
   setPlayers(players: PlayerPresence[]): void {
     this.players = players;
     this.renderRoster();
+    this.emitState();
   }
 
   setTeamSummaries(summaries: DailySummary[]): void {
@@ -124,82 +140,88 @@ export class Sidebar {
     if (this.messages.length > 150) {
       this.messages = this.messages.slice(-150);
     }
+    if (this.collapsed && msg.user_id !== this.selfUserId) {
+      this.unreadCount += 1;
+      this.emitState();
+    }
     this.renderMessages();
   }
 
+  private emitState(): void {
+    this.actions.onStateChange?.(
+      !this.collapsed,
+      this.players.length,
+      this.unreadCount
+    );
+  }
+
   private buildShell(): void {
-    const wrapper = document.createElement("div");
-    wrapper.className = "flex items-start gap-2 h-full";
-
-    // Collapse toggle pill
-    const toggleBtn = document.createElement("button");
-    toggleBtn.type = "button";
-    toggleBtn.ariaLabel = "พับหรือขยายแถบทีมและแชท";
-    toggleBtn.setAttribute("aria-expanded", String(!this.collapsed));
-    toggleBtn.className =
-      "pointer-events-auto ws-panel ws-touch-target px-2.5 rounded-xl text-slate-200 hover:text-white hover:bg-slate-800/90 active:scale-95 flex items-center justify-center transition cursor-pointer";
-    toggleBtn.appendChild(makeIcon(Icons.PanelRightClose, "w-4 h-4"));
-    toggleBtn.addEventListener("click", () => {
-      this.userToggledCollapse = true;
-      this.collapsed = !this.collapsed;
-      this.syncCollapsed();
-    });
-    this.collapseBtn = toggleBtn;
-
-    // Main Sidebar Panel
     const panel = document.createElement("div");
+    panel.dataset.sidebarPanel = "true";
     panel.className =
-      "pointer-events-auto ws-panel w-80 max-w-[calc(100vw-68px)] h-full rounded-2xl flex flex-col overflow-hidden text-slate-100";
+      "pointer-events-auto ws-popover w-[320px] max-w-[calc(100vw-20px)] h-full rounded-2xl flex flex-col overflow-hidden text-slate-100";
     this.panelEl = panel;
 
-    // Section 1: Team Roster
-    const rosterSection = document.createElement("div");
-    rosterSection.className =
-      "flex flex-col border-b border-slate-700/80 max-h-[45%] min-h-[140px]";
+    // Header: Segmented Tab Switcher (แชททีม | สมาชิก N) + Close button
+    const header = document.createElement("div");
+    header.className =
+      "px-2.5 py-2 border-b border-slate-700/70 flex items-center justify-between gap-2 bg-slate-900/50";
 
-    const rosterHeader = document.createElement("div");
-    rosterHeader.className =
-      "px-3.5 py-2.5 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between";
-    const rosterTitle = document.createElement("h2");
-    rosterTitle.className = "flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200 m-0";
-    rosterTitle.append(
-      makeIcon(Icons.Users, "w-4 h-4 text-indigo-400"),
-      document.createTextNode("สมาชิกในออฟฟิศ")
-    );
-    const countBadge = document.createElement("span");
-    countBadge.className =
-      "px-2 py-0.5 rounded-full bg-indigo-600/25 border border-indigo-400/40 text-[11px] font-semibold text-indigo-200";
-    countBadge.textContent = "0 ออนไลน์";
-    this.rosterCountEl = countBadge;
-    rosterHeader.append(rosterTitle, countBadge);
+    const tabBar = document.createElement("div");
+    tabBar.className =
+      "flex-1 grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-950/80 border border-slate-800";
 
-    const rosterList = document.createElement("div");
-    rosterList.className = "flex-1 overflow-y-auto ws-scroll p-2 space-y-1.5";
-    this.rosterListEl = rosterList;
-    rosterSection.append(rosterHeader, rosterList);
+    const chatTabBtn = document.createElement("button");
+    chatTabBtn.type = "button";
+    chatTabBtn.dataset.sidebarTab = "chat";
+    chatTabBtn.addEventListener("click", () => {
+      this.activeTab = "chat";
+      this.syncActiveTab();
+    });
+    this.chatTabBtn = chatTabBtn;
 
-    // Section 2: Zone / Global Chat
-    const chatSection = document.createElement("div");
-    chatSection.className = "flex-1 flex flex-col min-h-0";
+    const membersTabBtn = document.createElement("button");
+    membersTabBtn.type = "button";
+    membersTabBtn.dataset.sidebarTab = "members";
+    membersTabBtn.addEventListener("click", () => {
+      this.activeTab = "members";
+      this.syncActiveTab();
+    });
+    this.membersTabBtn = membersTabBtn;
 
-    const chatHeader = document.createElement("div");
-    chatHeader.className =
-      "px-3 py-2 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between gap-2";
+    tabBar.append(chatTabBtn, membersTabBtn);
 
-    const chatTitle = document.createElement("h2");
-    chatTitle.className = "flex items-center gap-1.5 text-xs font-bold text-slate-200 m-0 shrink-0";
-    chatTitle.append(
-      makeIcon(Icons.MessageSquare, "w-3.5 h-3.5 text-emerald-400"),
-      document.createTextNode("แชททีม")
-    );
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.ariaLabel = "ซ่อนแผงสมาชิกและแชททีม";
+    closeBtn.title = "ซ่อนแผงแชท/สมาชิก";
+    closeBtn.className =
+      "ws-touch-target rounded-xl text-slate-300 hover:text-white hover:bg-white/10 flex items-center justify-center transition cursor-pointer shrink-0";
+    closeBtn.appendChild(makeIcon(Icons.X, "w-4 h-4"));
+    closeBtn.addEventListener("click", () => this.setOpen(false));
+
+    header.append(tabBar, closeBtn);
+
+    // View 1: Chat View (full height!)
+    const chatView = document.createElement("div");
+    chatView.className = "flex-1 flex flex-col min-h-0";
+    this.chatViewEl = chatView;
+
+    const scopeBar = document.createElement("div");
+    scopeBar.className =
+      "px-3 py-2 border-b border-slate-800/80 flex items-center justify-between gap-2";
+
+    const scopeLabel = document.createElement("span");
+    scopeLabel.className = "text-[11px] font-semibold text-slate-300";
+    scopeLabel.textContent = "ช่องแชท";
 
     const scopeTabs = document.createElement("div");
     scopeTabs.className =
-      "inline-flex rounded-lg bg-slate-950 border border-slate-700 p-0.5";
+      "inline-flex rounded-lg bg-slate-950/90 border border-slate-800 p-0.5";
 
     const globalBtn = document.createElement("button");
     globalBtn.type = "button";
-    globalBtn.textContent = "ทั้งหมด";
+    globalBtn.textContent = "ทั้งห้อง";
     globalBtn.addEventListener("click", () => {
       this.chatScope = "global";
       this.syncScopeTabs();
@@ -218,15 +240,15 @@ export class Sidebar {
     this.zoneTabBtn = zoneBtn;
 
     scopeTabs.append(globalBtn, zoneBtn);
-    chatHeader.append(chatTitle, scopeTabs);
+    scopeBar.append(scopeLabel, scopeTabs);
 
     const chatList = document.createElement("div");
     chatList.className = "flex-1 overflow-y-auto ws-scroll p-3 space-y-2.5";
     this.chatListEl = chatList;
 
-    // Chat Input Form
     const form = document.createElement("form");
-    form.className = "p-2.5 border-t border-slate-800 bg-slate-900/75 flex items-center gap-2";
+    form.className =
+      "p-2.5 border-t border-slate-800/80 bg-slate-950/60 flex items-center gap-2";
 
     const input = document.createElement("input");
     input.type = "text";
@@ -234,7 +256,7 @@ export class Sidebar {
     input.maxLength = 400;
     input.ariaLabel = "พิมพ์ข้อความแชท";
     input.className =
-      "flex-1 h-11 rounded-xl bg-slate-950 border border-slate-700 px-3 text-base sm:text-xs text-slate-100 placeholder:text-slate-400 focus:border-indigo-400";
+      "flex-1 h-11 rounded-xl bg-slate-900 border border-slate-700 px-3 text-base sm:text-xs text-slate-100 placeholder:text-slate-400 focus:border-indigo-400";
     input.addEventListener("focus", () => this.actions.onInputFocusChange(true));
     input.addEventListener("blur", () => this.actions.onInputFocusChange(false));
 
@@ -242,7 +264,7 @@ export class Sidebar {
     sendBtn.type = "submit";
     sendBtn.ariaLabel = "ส่งข้อความ";
     sendBtn.className =
-      "ws-touch-target rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center transition cursor-pointer shrink-0";
+      "ws-touch-target rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white flex items-center justify-center transition cursor-pointer shrink-0";
     sendBtn.appendChild(makeIcon(Icons.Send, "w-4 h-4"));
 
     form.append(input, sendBtn);
@@ -255,35 +277,67 @@ export class Sidebar {
       input.value = "";
     });
 
-    chatSection.append(chatHeader, chatList, form);
-    panel.append(rosterSection, chatSection);
-    wrapper.append(toggleBtn, panel);
+    chatView.append(scopeBar, chatList, form);
 
-    this.root.replaceChildren(wrapper);
+    // View 2: Members Roster View (full height!)
+    const membersView = document.createElement("div");
+    membersView.className = "flex-1 overflow-y-auto ws-scroll p-2.5 space-y-1.5";
+    this.membersViewEl = membersView;
+    this.rosterListEl = membersView;
+
+    panel.append(header, chatView, membersView);
+    this.root.replaceChildren(panel);
+
+    this.syncActiveTab();
     this.syncScopeTabs();
     this.syncCollapsed();
   }
 
   private syncCollapsed(): void {
-    if (!this.panelEl || !this.collapseBtn) return;
-    this.collapseBtn.setAttribute("aria-expanded", String(!this.collapsed));
+    if (!this.panelEl) return;
     if (this.collapsed) {
       this.panelEl.classList.add("hidden");
-      this.collapseBtn.replaceChildren(
-        makeIcon(Icons.PanelRightOpen, "w-4 h-4")
-      );
     } else {
       this.panelEl.classList.remove("hidden");
-      this.collapseBtn.replaceChildren(
-        makeIcon(Icons.PanelRightClose, "w-4 h-4")
-      );
+    }
+  }
+
+  private syncActiveTab(): void {
+    if (!this.chatTabBtn || !this.membersTabBtn || !this.chatViewEl || !this.membersViewEl) {
+      return;
+    }
+    const base =
+      "min-h-[38px] px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer";
+    const active = "bg-indigo-600 text-white shadow-sm";
+    const idle = "text-slate-300 hover:text-white hover:bg-white/5";
+
+    this.chatTabBtn.ariaPressed = String(this.activeTab === "chat");
+    this.chatTabBtn.className = `${base} ${this.activeTab === "chat" ? active : idle}`;
+    this.chatTabBtn.replaceChildren(
+      makeIcon(Icons.MessageSquare, "w-3.5 h-3.5"),
+      document.createTextNode("แชททีม")
+    );
+
+    this.membersTabBtn.ariaPressed = String(this.activeTab === "members");
+    this.membersTabBtn.className = `${base} ${this.activeTab === "members" ? active : idle}`;
+    this.membersTabBtn.replaceChildren(
+      makeIcon(Icons.Users, "w-3.5 h-3.5"),
+      document.createTextNode(`สมาชิก (${this.players.length})`)
+    );
+
+    if (this.activeTab === "chat") {
+      this.chatViewEl.classList.remove("hidden");
+      this.membersViewEl.classList.add("hidden");
+    } else {
+      this.chatViewEl.classList.add("hidden");
+      this.membersViewEl.classList.remove("hidden");
     }
   }
 
   private syncScopeTabs(): void {
     if (!this.globalTabBtn || !this.zoneTabBtn) return;
     const base =
-      "px-2.5 min-h-11 rounded-md text-[11px] font-semibold transition cursor-pointer inline-flex items-center";
+      "px-2.5 min-h-[34px] rounded-md text-[11px] font-semibold transition cursor-pointer inline-flex items-center";
     const active = "bg-indigo-600 text-white";
     const idle = "text-slate-300 hover:text-white";
     this.globalTabBtn.setAttribute("aria-pressed", String(this.chatScope === "global"));
@@ -293,7 +347,10 @@ export class Sidebar {
   }
 
   private renderRoster(): void {
-    if (!this.rosterListEl || !this.rosterCountEl) return;
+    if (!this.rosterListEl) return;
+
+    // Keep members tab label fresh
+    this.syncActiveTab();
 
     const sorted = [...this.players].sort((a, b) => {
       if (a.user_id === this.selfUserId) return -1;
@@ -316,7 +373,7 @@ export class Sidebar {
     const rosterKey = sorted
       .map((p) => {
         const clockIn = this.teamSummaries.get(p.user_id)?.clock_in_at ?? "";
-        return `${p.user_id}|${p.username}|${p.display_name}|${p.avatar_color}|${p.work_status}|${p.zone}|${p.mic_on}|${p.screen_sharing}|${clockIn}`;
+        return `${p.user_id}|${p.username}|${p.display_name}|${p.avatar_color}|${p.work_type ?? "general"}|${p.work_status}|${p.zone}|${p.mic_on}|${p.screen_sharing}|${clockIn}`;
       })
       .join(";");
 
@@ -325,21 +382,22 @@ export class Sidebar {
     }
     this.lastRosterKey = rosterKey;
 
-    const onlineCount = this.players.length;
-    this.rosterCountEl.textContent = `${onlineCount} ออนไลน์`;
-
     const frag = document.createDocumentFragment();
     for (const p of sorted) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className =
-        "w-full text-left rounded-xl bg-slate-900/75 hover:bg-slate-800/90 border border-slate-800 hover:border-indigo-500/40 px-2.5 py-2 flex items-center gap-2.5 transition cursor-pointer";
-      btn.addEventListener("click", () => this.actions.onFocusPlayer(p.user_id));
+        "w-full text-left rounded-xl bg-slate-900/70 hover:bg-slate-800/90 border border-slate-800/90 hover:border-indigo-500/40 px-2.5 py-2 flex items-center gap-2.5 transition cursor-pointer";
+      btn.addEventListener("click", () => {
+        this.actions.onFocusPlayer(p.user_id);
+        if (window.innerWidth < 768) {
+          this.setOpen(false);
+        }
+      });
 
-      // Avatar color + status dot
       const avatar = document.createElement("div");
       avatar.className =
-        "relative w-8 h-8 rounded-full border border-white/30 shrink-0 flex items-center justify-center text-xs font-bold text-white";
+        "relative w-9 h-9 rounded-full border border-white/30 shrink-0 flex items-center justify-center text-xs font-bold text-white";
       avatar.style.backgroundColor = p.avatar_color || "#6366F1";
       avatar.textContent = (p.display_name || p.username).slice(0, 1).toUpperCase();
 
@@ -349,7 +407,6 @@ export class Sidebar {
       }`;
       avatar.appendChild(statusDot);
 
-      // Info
       const info = document.createElement("div");
       info.className = "flex-1 min-w-0";
 
@@ -369,6 +426,12 @@ export class Sidebar {
           "px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/40 text-[10px] font-bold text-sky-200 leading-none shrink-0";
         aiBadge.textContent = "AI";
         topRow.appendChild(aiBadge);
+      } else {
+        const wt = getWorkTypeMeta(p.work_type);
+        const wtBadge = document.createElement("span");
+        wtBadge.className = `px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none shrink-0 ${wt.badgeClass}`;
+        wtBadge.textContent = wt.shortLabel;
+        topRow.appendChild(wtBadge);
       }
 
       const subRow = document.createElement("div");
@@ -384,27 +447,22 @@ export class Sidebar {
 
       info.append(topRow, subRow);
 
-      // Media badges
       const badges = document.createElement("div");
       badges.className = "flex items-center gap-1 shrink-0";
       if (p.mic_on) {
         const mic = document.createElement("span");
         mic.title = "เปิดไมค์";
-        mic.className = "p-1 rounded-md bg-emerald-500/20 text-emerald-300 inline-flex items-center";
-        const sr = document.createElement("span");
-        sr.className = "sr-only";
-        sr.textContent = "เปิดไมค์อยู่";
-        mic.append(makeIcon(Icons.Mic, "w-3.5 h-3.5"), sr);
+        mic.className =
+          "p-1 rounded-md bg-emerald-500/20 text-emerald-300 inline-flex items-center";
+        mic.appendChild(makeIcon(Icons.Mic, "w-3.5 h-3.5"));
         badges.appendChild(mic);
       }
       if (p.screen_sharing) {
         const scr = document.createElement("span");
         scr.title = "กำลังแชร์หน้าจอ";
-        scr.className = "p-1 rounded-md bg-indigo-500/25 text-indigo-300 inline-flex items-center";
-        const sr = document.createElement("span");
-        sr.className = "sr-only";
-        sr.textContent = "กำลังแชร์หน้าจอ";
-        scr.append(makeIcon(Icons.MonitorUp, "w-3.5 h-3.5"), sr);
+        scr.className =
+          "p-1 rounded-md bg-indigo-500/25 text-indigo-300 inline-flex items-center";
+        scr.appendChild(makeIcon(Icons.MonitorUp, "w-3.5 h-3.5"));
         badges.appendChild(scr);
       }
 
@@ -414,8 +472,8 @@ export class Sidebar {
 
     if (sorted.length === 0) {
       const empty = document.createElement("div");
-      empty.className = "py-6 text-center text-xs text-slate-400";
-      empty.textContent = "กำลังเชื่อมต่อรายการเพื่อนร่วมงาน...";
+      empty.className = "py-8 text-center text-xs text-slate-400";
+      empty.textContent = "กำลังโหลดรายชื่อสมาชิก...";
       frag.appendChild(empty);
     }
 
@@ -437,14 +495,14 @@ export class Sidebar {
       const isSelf = msg.user_id === this.selfUserId;
       const item = document.createElement("div");
       item.className = isSelf
-        ? "rounded-xl bg-indigo-950/60 border border-indigo-500/30 px-2.5 py-2"
-        : "rounded-xl bg-slate-900/80 border border-slate-800 px-2.5 py-2";
+        ? "rounded-2xl bg-indigo-600/25 border border-indigo-400/35 px-3 py-2"
+        : "rounded-2xl bg-slate-900/80 border border-slate-800 px-3 py-2";
 
       const meta = document.createElement("div");
       meta.className = "flex items-center justify-between gap-2 mb-0.5";
 
       const sender = document.createElement("span");
-      sender.className = "text-[11px] font-semibold text-indigo-300 truncate";
+      sender.className = "text-[11px] font-bold text-indigo-300 truncate";
       sender.textContent = msg.display_name;
 
       const rightMeta = document.createElement("span");
@@ -455,7 +513,8 @@ export class Sidebar {
       meta.append(sender, rightMeta);
 
       const content = document.createElement("div");
-      content.className = "text-xs text-slate-100 [overflow-wrap:anywhere] leading-relaxed";
+      content.className =
+        "text-xs text-slate-100 [overflow-wrap:anywhere] leading-relaxed";
       content.textContent = msg.content;
 
       item.append(meta, content);
@@ -464,7 +523,7 @@ export class Sidebar {
 
     if (visible.length === 0) {
       const empty = document.createElement("div");
-      empty.className = "py-8 text-center text-xs text-slate-400";
+      empty.className = "py-10 text-center text-xs text-slate-400";
       empty.textContent = "ยังไม่มีข้อความ เริ่มทักทายทีมได้เลย!";
       frag.appendChild(empty);
     }

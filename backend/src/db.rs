@@ -60,6 +60,7 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             department TEXT NOT NULL DEFAULT 'Engineering',
             avatar_color TEXT NOT NULL DEFAULT '#6366F1',
             avatar_accessory TEXT NOT NULL DEFAULT 'none',
+            work_type TEXT NOT NULL DEFAULT 'general',
             created_at TEXT NOT NULL
         );
         "#,
@@ -76,6 +77,7 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             work_date TEXT NOT NULL,
             occurred_at TEXT NOT NULL,
             note TEXT,
+            work_type TEXT NOT NULL DEFAULT 'general',
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
         "#,
@@ -109,6 +111,7 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             passcode_hash TEXT,
             created_by TEXT,
             is_public INTEGER NOT NULL DEFAULT 1,
+            work_type TEXT NOT NULL DEFAULT 'general',
             created_at TEXT NOT NULL
         );
         "#,
@@ -142,17 +145,23 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
-    // Safe migration for pre-existing databases that lack chat_messages.room_code
-    let has_room_col: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pragma_table_info('chat_messages') WHERE name = 'room_code'",
+    // Safe migrations for pre-existing databases lacking new columns
+    ensure_column_exists(pool, "users", "work_type", "TEXT NOT NULL DEFAULT 'general'").await?;
+    ensure_column_exists(
+        pool,
+        "attendance_events",
+        "work_type",
+        "TEXT NOT NULL DEFAULT 'general'",
     )
-    .fetch_one(pool)
     .await?;
-    if has_room_col == 0 {
-        sqlx::query("ALTER TABLE chat_messages ADD COLUMN room_code TEXT NOT NULL DEFAULT 'MAIN'")
-            .execute(pool)
-            .await?;
-    }
+    ensure_column_exists(pool, "rooms", "work_type", "TEXT NOT NULL DEFAULT 'general'").await?;
+    ensure_column_exists(
+        pool,
+        "chat_messages",
+        "room_code",
+        "TEXT NOT NULL DEFAULT 'MAIN'",
+    )
+    .await?;
 
     sqlx::query(
         r#"
@@ -163,5 +172,22 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
+    Ok(())
+}
+
+async fn ensure_column_exists(
+    pool: &SqlitePool,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), sqlx::Error> {
+    let check_sql = format!(
+        "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'"
+    );
+    let count: i64 = sqlx::query_scalar(&check_sql).fetch_one(pool).await?;
+    if count == 0 {
+        let alter_sql = format!("ALTER TABLE {table} ADD COLUMN {column} {definition}");
+        sqlx::query(&alter_sql).execute(pool).await?;
+    }
     Ok(())
 }

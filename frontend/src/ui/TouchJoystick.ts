@@ -104,6 +104,8 @@ export class TouchJoystick {
 
     base.addEventListener("pointerup", endHandler);
     base.addEventListener("pointercancel", endHandler);
+    base.addEventListener("contextmenu", (e) => e.preventDefault());
+    base.addEventListener("selectstart", (e) => e.preventDefault());
   }
 
   private updateFromPointer(clientX: number, clientY: number): void {

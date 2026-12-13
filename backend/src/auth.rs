@@ -16,7 +16,9 @@ use uuid::Uuid;
 
 use crate::attendance;
 use crate::error::AppError;
-use crate::models::{AuthResponse, LoginRequest, RegisterRequest, UpdateAvatarRequest, User};
+use crate::models::{
+    normalize_work_type, AuthResponse, LoginRequest, RegisterRequest, UpdateAvatarRequest, User,
+};
 use crate::state::AppState;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -80,7 +82,7 @@ pub fn decode_jwt(token: &str, secret: &str) -> Result<JwtClaims, AppError> {
 pub async fn load_user_by_id(state: &AppState, user_id: &str) -> Result<Option<User>, AppError> {
     let row = sqlx::query(
         r#"
-        SELECT id, username, display_name, role, department, avatar_color, avatar_accessory
+        SELECT id, username, display_name, role, department, avatar_color, avatar_accessory, work_type
         FROM users
         WHERE id = ?
         "#,
@@ -97,6 +99,7 @@ pub async fn load_user_by_id(state: &AppState, user_id: &str) -> Result<Option<U
         department: r.get("department"),
         avatar_color: r.get("avatar_color"),
         avatar_accessory: r.get("avatar_accessory"),
+        work_type: normalize_work_type(r.try_get::<String, _>("work_type").ok().as_deref()),
     }))
 }
 
@@ -190,6 +193,8 @@ pub async fn register(
         .unwrap_or("none")
         .to_string();
 
+    let work_type = normalize_work_type(req.work_type.as_deref());
+
     let user = User {
         id: Uuid::new_v4().to_string(),
         username,
@@ -198,6 +203,7 @@ pub async fn register(
         department,
         avatar_color,
         avatar_accessory,
+        work_type,
     };
 
     let password_hash = hash_password(&req.password)?;
@@ -205,8 +211,8 @@ pub async fn register(
 
     sqlx::query(
         r#"
-        INSERT INTO users (id, username, display_name, password_hash, role, department, avatar_color, avatar_accessory, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (id, username, display_name, password_hash, role, department, avatar_color, avatar_accessory, work_type, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(&user.id)
@@ -217,6 +223,7 @@ pub async fn register(
     .bind(&user.department)
     .bind(&user.avatar_color)
     .bind(&user.avatar_accessory)
+    .bind(&user.work_type)
     .bind(&now)
     .execute(&state.pool)
     .await?;
@@ -236,7 +243,7 @@ pub async fn login(
 
     let row = sqlx::query(
         r#"
-        SELECT id, username, display_name, password_hash, role, department, avatar_color, avatar_accessory
+        SELECT id, username, display_name, password_hash, role, department, avatar_color, avatar_accessory, work_type
         FROM users
         WHERE LOWER(username) = LOWER(?)
         "#,
@@ -259,6 +266,7 @@ pub async fn login(
         department: row.get("department"),
         avatar_color: row.get("avatar_color"),
         avatar_accessory: row.get("avatar_accessory"),
+        work_type: normalize_work_type(row.try_get::<String, _>("work_type").ok().as_deref()),
     };
 
     let token = mint_jwt(&user, &state.config.jwt_secret)?;
@@ -302,11 +310,16 @@ pub async fn update_avatar(
             user.department = dept.to_string();
         }
     }
+    if let Some(wt) = req.work_type.as_deref().map(str::trim) {
+        if !wt.is_empty() {
+            user.work_type = normalize_work_type(Some(wt));
+        }
+    }
 
     sqlx::query(
         r#"
         UPDATE users
-        SET display_name = ?, avatar_color = ?, avatar_accessory = ?, department = ?
+        SET display_name = ?, avatar_color = ?, avatar_accessory = ?, department = ?, work_type = ?
         WHERE id = ?
         "#,
     )
@@ -314,6 +327,7 @@ pub async fn update_avatar(
     .bind(&user.avatar_color)
     .bind(&user.avatar_accessory)
     .bind(&user.department)
+    .bind(&user.work_type)
     .bind(&user.id)
     .execute(&state.pool)
     .await?;

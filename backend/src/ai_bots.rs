@@ -56,6 +56,7 @@ pub struct BotProfile {
     pub username: &'static str,
     pub display_name: &'static str,
     pub department: &'static str,
+    pub work_type: &'static str,
     pub avatar_color: &'static str,
     pub avatar_accessory: &'static str,
     pub desk_pos: (f64, f64),
@@ -68,6 +69,7 @@ pub const BOT_PROFILES: &[BotProfile] = &[
         username: "bot_ploy",
         display_name: "พลอย",
         department: "Design",
+        work_type: "design",
         avatar_color: "#EC4899",
         avatar_accessory: "glasses",
         desk_pos: (228.0, 228.0),
@@ -78,6 +80,7 @@ pub const BOT_PROFILES: &[BotProfile] = &[
         username: "bot_beam",
         display_name: "บีม",
         department: "Dev",
+        work_type: "dev",
         avatar_color: "#0EA5E9",
         avatar_accessory: "headphones",
         desk_pos: (228.0, 372.0),
@@ -88,6 +91,7 @@ pub const BOT_PROFILES: &[BotProfile] = &[
         username: "bot_keng",
         display_name: "เก่ง",
         department: "PM",
+        work_type: "meeting",
         avatar_color: "#8B5CF6",
         avatar_accessory: "cap",
         desk_pos: (636.0, 228.0),
@@ -98,6 +102,7 @@ pub const BOT_PROFILES: &[BotProfile] = &[
         username: "bot_fah",
         display_name: "ฟ้า",
         department: "Ops",
+        work_type: "ops",
         avatar_color: "#F59E0B",
         avatar_accessory: "coffee",
         desk_pos: (636.0, 548.0),
@@ -213,6 +218,7 @@ impl BotAgent {
             department: self.profile.department.to_string(),
             avatar_color: self.profile.avatar_color.to_string(),
             avatar_accessory: self.profile.avatar_accessory.to_string(),
+            work_type: self.profile.work_type.to_string(),
             x: self.x,
             y: self.y,
             dir: self.dir,
@@ -727,13 +733,14 @@ async fn ensure_bot_users_in_db(pool: &sqlx::SqlitePool, count: usize) -> Result
 
         sqlx::query(
             r#"
-            INSERT INTO users (id, username, display_name, password_hash, role, department, avatar_color, avatar_accessory, created_at)
-            VALUES (?, ?, ?, '!bot_no_login!', 'ai_coworker', ?, ?, ?, ?)
+            INSERT INTO users (id, username, display_name, password_hash, role, department, avatar_color, avatar_accessory, work_type, created_at)
+            VALUES (?, ?, ?, '!bot_no_login!', 'ai_coworker', ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 display_name = excluded.display_name,
                 department = excluded.department,
                 avatar_color = excluded.avatar_color,
-                avatar_accessory = excluded.avatar_accessory
+                avatar_accessory = excluded.avatar_accessory,
+                work_type = excluded.work_type
             "#,
         )
         .bind(profile.id)
@@ -742,6 +749,7 @@ async fn ensure_bot_users_in_db(pool: &sqlx::SqlitePool, count: usize) -> Result
         .bind(profile.department)
         .bind(profile.avatar_color)
         .bind(profile.avatar_accessory)
+        .bind(profile.work_type)
         .bind(&now)
         .execute(pool)
         .await?;

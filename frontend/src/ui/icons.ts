@@ -6,8 +6,11 @@ import Armchair from "lucide/dist/esm/icons/armchair.js";
 import Award from "lucide/dist/esm/icons/award.js";
 import Bot from "lucide/dist/esm/icons/bot.js";
 import Box from "lucide/dist/esm/icons/box.js";
+import Briefcase from "lucide/dist/esm/icons/briefcase.js";
 import Building2 from "lucide/dist/esm/icons/building-2.js";
 import CheckCircle2 from "lucide/dist/esm/icons/circle-check.js";
+import ChevronDown from "lucide/dist/esm/icons/chevron-down.js";
+import ChevronUp from "lucide/dist/esm/icons/chevron-up.js";
 import Clock from "lucide/dist/esm/icons/clock.js";
 import Coffee from "lucide/dist/esm/icons/coffee.js";
 import Compass from "lucide/dist/esm/icons/compass.js";
@@ -37,14 +40,20 @@ import MicOff from "lucide/dist/esm/icons/mic-off.js";
 import Minimize2 from "lucide/dist/esm/icons/minimize-2.js";
 import MonitorOff from "lucide/dist/esm/icons/monitor-off.js";
 import MonitorUp from "lucide/dist/esm/icons/monitor-up.js";
+import Palette from "lucide/dist/esm/icons/palette.js";
 import PanelRightClose from "lucide/dist/esm/icons/panel-right-close.js";
 import PanelRightOpen from "lucide/dist/esm/icons/panel-right-open.js";
 import Plus from "lucide/dist/esm/icons/plus.js";
+import RotateCcw from "lucide/dist/esm/icons/rotate-ccw.js";
+import Search from "lucide/dist/esm/icons/search.js";
 import Send from "lucide/dist/esm/icons/send.js";
+import Settings from "lucide/dist/esm/icons/settings.js";
 import ShieldCheck from "lucide/dist/esm/icons/shield-check.js";
+import SlidersHorizontal from "lucide/dist/esm/icons/sliders-horizontal.js";
 import Smile from "lucide/dist/esm/icons/smile.js";
 import Sparkles from "lucide/dist/esm/icons/sparkles.js";
 import UserPlus from "lucide/dist/esm/icons/user-plus.js";
+import UserRoundCog from "lucide/dist/esm/icons/user-round-cog.js";
 import Users from "lucide/dist/esm/icons/users.js";
 import Video from "lucide/dist/esm/icons/video.js";
 import Volume2 from "lucide/dist/esm/icons/volume-2.js";
@@ -57,8 +66,11 @@ export const Icons = {
   Award,
   Bot,
   Box,
+  Briefcase,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Coffee,
   Compass,
@@ -88,14 +100,20 @@ export const Icons = {
   Minimize2,
   MonitorOff,
   MonitorUp,
+  Palette,
   PanelRightClose,
   PanelRightOpen,
   Plus,
+  RotateCcw,
+  Search,
   Send,
+  Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Smile,
   Sparkles,
   UserPlus,
+  UserRoundCog,
   Users,
   Video,
   Volume2,

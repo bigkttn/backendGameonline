@@ -12,135 +12,167 @@ import {
 export const GRID_COLS = Math.floor(MAP_WIDTH / TILE_SIZE); // 50
 export const GRID_ROWS = Math.floor(MAP_HEIGHT / TILE_SIZE); // 32
 
-export const INTERACTIVE_SPOTS: InteractableSpot[] = [
+export interface OfficeInteractableSpot extends InteractableSpot {
+  approachX: number;
+  approachY: number;
+}
+
+export const INTERACTIVE_SPOTS: OfficeInteractableSpot[] = [
+  // --- Reception ---
   {
     id: 'rec-kiosk',
     kind: 'kiosk',
     label: 'ตู้ลงเวลา WFH',
     actionLabel: 'เช็กอิน / ลงเวลา',
-    seatX: 400,
-    seatY: 744,
+    seatX: 416,
+    seatY: 734,
+    approachX: 416,
+    approachY: 734,
     facing: 'up',
     emote: 'check',
   },
   {
-    id: 'rec-sofa',
+    id: 'rec-desk',
+    kind: 'kiosk',
+    label: 'เคาน์เตอร์ต้อนรับ',
+    actionLabel: 'ติดต่อเคาน์เตอร์',
+    seatX: 420,
+    seatY: 918,
+    approachX: 420,
+    approachY: 918,
+    facing: 'down',
+    emote: 'wave',
+  },
+  {
+    id: 'rec-sofa-n',
     kind: 'sofa',
     label: 'โซฟาต้อนรับ',
     actionLabel: 'นั่งพักโซฟา',
-    seatX: 112,
-    seatY: 802,
+    seatX: 76,
+    seatY: 814,
+    approachX: 112,
+    approachY: 798,
     facing: 'right',
     emote: 'wave',
   },
   {
-    id: 'wz-pod-1',
-    kind: 'desk',
-    label: 'โต๊ะทำงาน Dev 1',
-    actionLabel: 'นั่งทำงานที่โต๊ะ',
-    seatX: 164,
-    seatY: 224,
-    facing: 'up',
-    emote: 'idea',
-  },
-  {
-    id: 'wz-pod-2',
-    kind: 'desk',
-    label: 'โต๊ะทำงาน Dev 2',
-    actionLabel: 'นั่งทำงานที่โต๊ะ',
-    seatX: 292,
-    seatY: 224,
-    facing: 'up',
-    emote: 'idea',
-  },
-  {
-    id: 'wz-pod-3',
-    kind: 'desk',
-    label: 'โต๊ะทำงาน Design 1',
-    actionLabel: 'นั่งทำงานที่โต๊ะ',
-    seatX: 572,
-    seatY: 224,
-    facing: 'up',
-    emote: 'idea',
-  },
-  {
-    id: 'wz-pod-4',
-    kind: 'desk',
-    label: 'โต๊ะทำงาน Design 2',
-    actionLabel: 'นั่งทำงานที่โต๊ะ',
-    seatX: 700,
-    seatY: 224,
-    facing: 'up',
-    emote: 'idea',
-  },
-  {
-    id: 'wz-pod-5',
-    kind: 'desk',
-    label: 'โต๊ะทำงาน Collab',
-    actionLabel: 'นั่งทำงานที่โต๊ะ',
-    seatX: 572,
-    seatY: 448,
-    facing: 'down',
-    emote: 'idea',
-  },
-  {
-    id: 'ma-table',
-    kind: 'meeting',
-    label: 'ห้องประชุม A',
-    actionLabel: 'นั่งร่วมประชุม',
-    seatX: 1302,
-    seatY: 230,
-    facing: 'up',
-    emote: 'clap',
-  },
-  {
-    id: 'mb-table',
-    kind: 'meeting',
-    label: 'ห้องประชุม B',
-    actionLabel: 'นั่งร่วมประชุม',
-    seatX: 1288,
-    seatY: 540,
-    facing: 'up',
-    emote: 'clap',
-  },
-  {
-    id: 'lg-bar',
-    kind: 'coffee',
-    label: 'บาร์กาแฟ',
-    actionLabel: 'ชงกาแฟพักเบรก',
-    seatX: 1428,
-    seatY: 752,
-    facing: 'up',
-    emote: 'coffee',
-  },
-  {
-    id: 'lg-sofa',
+    id: 'rec-sofa-s',
     kind: 'sofa',
-    label: 'โซฟาคาเฟ่',
+    label: 'โซฟาต้อนรับ',
     actionLabel: 'นั่งพักโซฟา',
-    seatX: 758,
-    seatY: 904,
-    facing: 'up',
+    seatX: 76,
+    seatY: 896,
+    approachX: 112,
+    approachY: 912,
+    facing: 'right',
     emote: 'wave',
   },
-  {
-    id: 'lg-rec',
-    kind: 'pingpong',
-    label: 'โต๊ะปิงปอง',
-    actionLabel: 'เล่นปิงปอง',
-    seatX: 1280,
-    seatY: 912,
-    facing: 'right',
-    emote: 'clap',
-  },
+
+  // --- Work Zone: 5 desk pods x 4 chairs = 20 desk seats ---
+  // Pod 1 (x=116, y=148, w=224, h=56)
+  { id: 'wz-pod-1-nl', kind: 'desk', label: 'โต๊ะทำงาน Dev 1', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 170, seatY: 130, approachX: 170, approachY: 130, facing: 'down', emote: 'idea' },
+  { id: 'wz-pod-1-nr', kind: 'desk', label: 'โต๊ะทำงาน Dev 1', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 286, seatY: 130, approachX: 286, approachY: 130, facing: 'down', emote: 'idea' },
+  { id: 'wz-pod-1-sl', kind: 'desk', label: 'โต๊ะทำงาน Dev 1', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 170, seatY: 222, approachX: 170, approachY: 222, facing: 'up', emote: 'idea' },
+  { id: 'wz-pod-1-sr', kind: 'desk', label: 'โต๊ะทำงาน Dev 1', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 286, seatY: 222, approachX: 286, approachY: 222, facing: 'up', emote: 'idea' },
+
+  // Pod 2 (x=116, y=292, w=224, h=56)
+  { id: 'wz-pod-2-nl', kind: 'desk', label: 'โต๊ะทำงาน Dev 2', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 170, seatY: 274, approachX: 170, approachY: 274, facing: 'down', emote: 'idea' },
+  { id: 'wz-pod-2-nr', kind: 'desk', label: 'โต๊ะทำงาน Dev 2', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 286, seatY: 274, approachX: 286, approachY: 274, facing: 'down', emote: 'idea' },
+  { id: 'wz-pod-2-sl', kind: 'desk', label: 'โต๊ะทำงาน Dev 2', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 170, seatY: 366, approachX: 170, approachY: 366, facing: 'up', emote: 'idea' },
+  { id: 'wz-pod-2-sr', kind: 'desk', label: 'โต๊ะทำงาน Dev 2', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 286, seatY: 366, approachX: 286, approachY: 366, facing: 'up', emote: 'idea' },
+
+  // Pod 3 (x=524, y=148, w=224, h=56)
+  { id: 'wz-pod-3-nl', kind: 'desk', label: 'โต๊ะทำงาน Design 1', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 578, seatY: 130, approachX: 578, approachY: 130, facing: 'down', emote: 'idea' },
+  { id: 'wz-pod-3-nr', kind: 'desk', label: 'โต๊ะทำงาน Design 1', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 694, seatY: 130, approachX: 694, approachY: 130, facing: 'down', emote: 'idea' },
+  { id: 'wz-pod-3-sl', kind: 'desk', label: 'โต๊ะทำงาน Design 1', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 578, seatY: 222, approachX: 578, approachY: 222, facing: 'up', emote: 'idea' },
+  { id: 'wz-pod-3-sr', kind: 'desk', label: 'โต๊ะทำงาน Design 1', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 694, seatY: 222, approachX: 694, approachY: 222, facing: 'up', emote: 'idea' },
+
+  // Pod 4 (x=524, y=292, w=224, h=56)
+  { id: 'wz-pod-4-nl', kind: 'desk', label: 'โต๊ะทำงาน Design 2', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 578, seatY: 274, approachX: 578, approachY: 274, facing: 'down', emote: 'idea' },
+  { id: 'wz-pod-4-nr', kind: 'desk', label: 'โต๊ะทำงาน Design 2', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 694, seatY: 274, approachX: 694, approachY: 274, facing: 'down', emote: 'idea' },
+  { id: 'wz-pod-4-sl', kind: 'desk', label: 'โต๊ะทำงาน Design 2', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 578, seatY: 366, approachX: 578, approachY: 366, facing: 'up', emote: 'idea' },
+  { id: 'wz-pod-4-sr', kind: 'desk', label: 'โต๊ะทำงาน Design 2', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 694, seatY: 366, approachX: 694, approachY: 366, facing: 'up', emote: 'idea' },
+
+  // Pod 5 (x=524, y=468, w=224, h=56)
+  { id: 'wz-pod-5-nl', kind: 'desk', label: 'โต๊ะทำงาน Collab', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 578, seatY: 450, approachX: 578, approachY: 450, facing: 'down', emote: 'idea' },
+  { id: 'wz-pod-5-nr', kind: 'desk', label: 'โต๊ะทำงาน Collab', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 694, seatY: 450, approachX: 694, approachY: 450, facing: 'down', emote: 'idea' },
+  { id: 'wz-pod-5-sl', kind: 'desk', label: 'โต๊ะทำงาน Collab', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 578, seatY: 542, approachX: 578, approachY: 542, facing: 'up', emote: 'idea' },
+  { id: 'wz-pod-5-sr', kind: 'desk', label: 'โต๊ะทำงาน Collab', actionLabel: 'นั่งทำงานที่โต๊ะ', seatX: 694, seatY: 542, approachX: 694, approachY: 542, facing: 'up', emote: 'idea' },
+
+  // --- Meeting A (x=1200, y=128, w=204, h=84): 6 chairs ---
+  { id: 'ma-table-nl', kind: 'meeting', label: 'ห้องประชุม A', actionLabel: 'นั่งร่วมประชุม', seatX: 1240, seatY: 110, approachX: 1240, approachY: 110, facing: 'down', emote: 'clap' },
+  { id: 'ma-table-nc', kind: 'meeting', label: 'ห้องประชุม A', actionLabel: 'นั่งร่วมประชุม', seatX: 1302, seatY: 110, approachX: 1302, approachY: 110, facing: 'down', emote: 'clap' },
+  { id: 'ma-table-nr', kind: 'meeting', label: 'ห้องประชุม A', actionLabel: 'นั่งร่วมประชุม', seatX: 1364, seatY: 110, approachX: 1364, approachY: 110, facing: 'down', emote: 'clap' },
+  { id: 'ma-table-sl', kind: 'meeting', label: 'ห้องประชุม A', actionLabel: 'นั่งร่วมประชุม', seatX: 1240, seatY: 230, approachX: 1240, approachY: 230, facing: 'up', emote: 'clap' },
+  { id: 'ma-table-sc', kind: 'meeting', label: 'ห้องประชุม A', actionLabel: 'นั่งร่วมประชุม', seatX: 1302, seatY: 230, approachX: 1302, approachY: 230, facing: 'up', emote: 'clap' },
+  { id: 'ma-table-sr', kind: 'meeting', label: 'ห้องประชุม A', actionLabel: 'นั่งร่วมประชุม', seatX: 1364, seatY: 230, approachX: 1364, approachY: 230, facing: 'up', emote: 'clap' },
+
+  // --- Meeting B (x=1210, y=434, w=156, h=88): 4 table chairs + 2 sofa seats ---
+  { id: 'mb-table-nl', kind: 'meeting', label: 'ห้องประชุม B', actionLabel: 'นั่งร่วมประชุม', seatX: 1254, seatY: 416, approachX: 1254, approachY: 416, facing: 'down', emote: 'clap' },
+  { id: 'mb-table-nr', kind: 'meeting', label: 'ห้องประชุม B', actionLabel: 'นั่งร่วมประชุม', seatX: 1322, seatY: 416, approachX: 1322, approachY: 416, facing: 'down', emote: 'clap' },
+  { id: 'mb-table-sl', kind: 'meeting', label: 'ห้องประชุม B', actionLabel: 'นั่งร่วมประชุม', seatX: 1254, seatY: 540, approachX: 1254, approachY: 540, facing: 'up', emote: 'clap' },
+  { id: 'mb-table-sr', kind: 'meeting', label: 'ห้องประชุม B', actionLabel: 'นั่งร่วมประชุม', seatX: 1322, seatY: 540, approachX: 1322, approachY: 540, facing: 'up', emote: 'clap' },
+  { id: 'mb-sofa-n', kind: 'sofa', label: 'โซฟาห้องประชุม B', actionLabel: 'นั่งพักโซฟา', seatX: 1498, seatY: 438, approachX: 1456, approachY: 438, facing: 'left', emote: 'wave' },
+  { id: 'mb-sofa-s', kind: 'sofa', label: 'โซฟาห้องประชุม B', actionLabel: 'นั่งพักโซฟา', seatX: 1498, seatY: 498, approachX: 1456, approachY: 498, facing: 'left', emote: 'wave' },
+
+  // --- Lounge & Cafe ---
+  // Coffee Bar (x=1324, y=676, w=208, h=56): 3 bar stools
+  { id: 'lg-bar-1', kind: 'coffee', label: 'บาร์กาแฟ', actionLabel: 'ชงกาแฟพักเบรก', seatX: 1366, seatY: 746, approachX: 1366, approachY: 754, facing: 'up', emote: 'coffee' },
+  { id: 'lg-bar-2', kind: 'coffee', label: 'บาร์กาแฟ', actionLabel: 'ชงกาแฟพักเบรก', seatX: 1428, seatY: 746, approachX: 1428, approachY: 754, facing: 'up', emote: 'coffee' },
+  { id: 'lg-bar-3', kind: 'coffee', label: 'บาร์กาแฟ', actionLabel: 'ชงกาแฟพักเบรก', seatX: 1490, seatY: 746, approachX: 1490, approachY: 754, facing: 'up', emote: 'coffee' },
+
+  // Cafe Table 1 (x=700, y=748, w=76, h=76): 4 stools
+  { id: 'lg-t1-n', kind: 'sofa', label: 'โต๊ะคาเฟ่ 1', actionLabel: 'นั่งโต๊ะคาเฟ่', seatX: 738, seatY: 736, approachX: 738, approachY: 730, facing: 'down', emote: 'coffee' },
+  { id: 'lg-t1-s', kind: 'sofa', label: 'โต๊ะคาเฟ่ 1', actionLabel: 'นั่งโต๊ะคาเฟ่', seatX: 738, seatY: 836, approachX: 738, approachY: 842, facing: 'up', emote: 'coffee' },
+  { id: 'lg-t1-w', kind: 'sofa', label: 'โต๊ะคาเฟ่ 1', actionLabel: 'นั่งโต๊ะคาเฟ่', seatX: 688, seatY: 786, approachX: 682, approachY: 786, facing: 'right', emote: 'coffee' },
+  { id: 'lg-t1-e', kind: 'sofa', label: 'โต๊ะคาเฟ่ 1', actionLabel: 'นั่งโต๊ะคาเฟ่', seatX: 788, seatY: 786, approachX: 794, approachY: 786, facing: 'left', emote: 'coffee' },
+
+  // Cafe Table 2 (x=1036, y=748, w=76, h=76): 4 stools
+  { id: 'lg-t2-n', kind: 'sofa', label: 'โต๊ะคาเฟ่ 2', actionLabel: 'นั่งโต๊ะคาเฟ่', seatX: 1074, seatY: 736, approachX: 1074, approachY: 730, facing: 'down', emote: 'coffee' },
+  { id: 'lg-t2-s', kind: 'sofa', label: 'โต๊ะคาเฟ่ 2', actionLabel: 'นั่งโต๊ะคาเฟ่', seatX: 1074, seatY: 836, approachX: 1074, approachY: 842, facing: 'up', emote: 'coffee' },
+  { id: 'lg-t2-w', kind: 'sofa', label: 'โต๊ะคาเฟ่ 2', actionLabel: 'นั่งโต๊ะคาเฟ่', seatX: 1024, seatY: 786, approachX: 1018, approachY: 786, facing: 'right', emote: 'coffee' },
+  { id: 'lg-t2-e', kind: 'sofa', label: 'โต๊ะคาเฟ่ 2', actionLabel: 'นั่งโต๊ะคาเฟ่', seatX: 1124, seatY: 786, approachX: 1130, approachY: 786, facing: 'left', emote: 'coffee' },
+
+  // Lounge Sofa (x=668, y=924, w=180, h=50): cushion center y=946
+  { id: 'lg-sofa-l', kind: 'sofa', label: 'โซฟาคาเฟ่', actionLabel: 'นั่งพักโซฟา', seatX: 714, seatY: 946, approachX: 714, approachY: 904, facing: 'up', emote: 'wave' },
+  { id: 'lg-sofa-r', kind: 'sofa', label: 'โซฟาคาเฟ่', actionLabel: 'นั่งพักโซฟา', seatX: 802, seatY: 946, approachX: 802, approachY: 904, facing: 'up', emote: 'wave' },
+
+  // Lounge Beanbags
+  { id: 'lg-beanbag-1', kind: 'sofa', label: 'บีนแบ็กคาเฟ่', actionLabel: 'นั่งพักบีนแบ็ก', seatX: 930, seatY: 932, approachX: 930, approachY: 896, facing: 'up', emote: 'wave' },
+  { id: 'lg-beanbag-2', kind: 'sofa', label: 'บีนแบ็กคาเฟ่', actionLabel: 'นั่งพักบีนแบ็ก', seatX: 1188, seatY: 782, approachX: 1152, approachY: 782, facing: 'left', emote: 'coffee' },
+
+  // Ping-Pong Table (x=1300, y=868, w=172, h=88)
+  { id: 'lg-rec-l', kind: 'pingpong', label: 'โต๊ะปิงปอง', actionLabel: 'เล่นปิงปอง', seatX: 1280, seatY: 912, approachX: 1280, approachY: 912, facing: 'right', emote: 'clap' },
+  { id: 'lg-rec-r', kind: 'pingpong', label: 'โต๊ะปิงปอง', actionLabel: 'เล่นปิงปอง', seatX: 1492, seatY: 912, approachX: 1492, approachY: 912, facing: 'left', emote: 'clap' },
 ];
 
 export function findNearestInteractable(
   x: number,
   y: number,
-  maxDist = 84
-): InteractableSpot | null {
-  let best: InteractableSpot | null = null;
+  maxDist = 104
+): OfficeInteractableSpot | null {
+  let best: OfficeInteractableSpot | null = null;
+  let bestDistSq = maxDist * maxDist;
+
+  for (let i = 0; i < INTERACTIVE_SPOTS.length; i++) {
+    const spot = INTERACTIVE_SPOTS[i];
+    const dSeatSq = (spot.seatX - x) ** 2 + (spot.seatY - y) ** 2;
+    const dAppSq = (spot.approachX - x) ** 2 + (spot.approachY - y) ** 2;
+    const distSq = Math.min(dSeatSq, dAppSq);
+    if (distSq <= bestDistSq) {
+      bestDistSq = distSq;
+      best = spot;
+    }
+  }
+  return best;
+}
+
+export function findInteractableAtPoint(
+  x: number,
+  y: number,
+  maxDist = 38
+): OfficeInteractableSpot | null {
+  let best: OfficeInteractableSpot | null = null;
   let bestDistSq = maxDist * maxDist;
 
   for (let i = 0; i < INTERACTIVE_SPOTS.length; i++) {
@@ -154,6 +186,10 @@ export function findNearestInteractable(
     }
   }
   return best;
+}
+
+export function isWalkablePoint(x: number, y: number): boolean {
+  return !collidesAt(x, y, PLAYER_RADIUS);
 }
 
 // --- Walkability grid + connected components ---

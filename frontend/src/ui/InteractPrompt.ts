@@ -29,7 +29,7 @@ export class InteractPrompt {
     btn.type = "button";
     btn.dataset.interactSpot = spot.id;
     btn.className =
-      "ws-panel ws-touch-target px-4 rounded-2xl border-indigo-400/60 bg-indigo-950/90 hover:bg-indigo-900/95 active:scale-[0.98] text-slate-50 text-xs font-semibold flex items-center gap-2.5 shadow-xl transition cursor-pointer";
+      "ws-popover ws-touch-target pl-2.5 pr-4 rounded-full border-indigo-400/65 hover:border-indigo-300 active:scale-95 text-white text-xs font-bold flex items-center gap-2.5 shadow-xl shadow-indigo-950/60 transition cursor-pointer";
 
     const iconNode =
       spot.kind === "coffee"
@@ -44,17 +44,17 @@ export class InteractPrompt {
 
     const kbd = document.createElement("kbd");
     kbd.className =
-      "px-1.5 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-bold tracking-wide shadow-sm";
+      "w-7 h-7 rounded-full bg-white text-slate-950 text-xs font-extrabold flex items-center justify-center shadow-sm shrink-0";
     kbd.textContent = "F";
 
     const label = document.createElement("span");
     label.textContent = spot.actionLabel;
 
     const sub = document.createElement("span");
-    sub.className = "hidden sm:inline text-[11px] text-indigo-200/80";
+    sub.className = "hidden sm:inline text-[11px] font-medium text-indigo-200/85";
     sub.textContent = `• ${spot.label}`;
 
-    btn.append(makeIcon(iconNode, "w-4 h-4 text-indigo-300"), kbd, label, sub);
+    btn.append(kbd, makeIcon(iconNode, "w-4 h-4 text-indigo-300"), label, sub);
     btn.addEventListener("click", () => this.onInteract());
 
     this.root.replaceChildren(btn);

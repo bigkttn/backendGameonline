@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -15,7 +17,7 @@ use crate::auth;
 use crate::chat;
 use crate::error::AppError;
 use crate::models::{
-    ClientWsMessage, Direction, PlayerPresence, ServerWsMessage, User,
+    normalize_work_type, ClientWsMessage, Direction, PlayerPresence, ServerWsMessage, User,
 };
 use crate::rooms::{self, DEFAULT_ROOM_CODE};
 use crate::state::{AppState, PlayerSession};
@@ -83,6 +85,7 @@ async fn handle_socket(
         department: user.department.clone(),
         avatar_color: user.avatar_color.clone(),
         avatar_accessory: user.avatar_accessory.clone(),
+        work_type: user.work_type.clone(),
         x: 240.0,
         y: 840.0,
         dir: Direction::Down,
@@ -163,15 +166,31 @@ async fn handle_socket(
     }
 
     let send_task = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            match serde_json::to_string(&msg) {
-                Ok(text) => {
-                    if ws_sender.send(Message::Text(text.into())).await.is_err() {
-                        break;
+        let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
+        ping_interval.tick().await;
+        loop {
+            tokio::select! {
+                maybe_msg = rx.recv() => {
+                    match maybe_msg {
+                        Some(msg) => {
+                            match serde_json::to_string(&msg) {
+                                Ok(text) => {
+                                    if ws_sender.send(Message::Text(text.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::error!("Failed to serialize WS message: {e}");
+                                }
+                            }
+                        }
+                        None => break,
                     }
                 }
-                Err(e) => {
-                    tracing::error!("Failed to serialize WS message: {e}");
+                _ = ping_interval.tick() => {
+                    if ws_sender.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
                 }
             }
         }
@@ -183,7 +202,7 @@ async fn handle_socket(
                 let parsed: Result<ClientWsMessage, _> = serde_json::from_str(&text);
                 match parsed {
                     Ok(client_msg) => {
-                        handle_client_message(&state, &user.id, &room_code, &tx, client_msg).await;
+                        handle_client_message(&state, &user.id, conn_id, &room_code, &tx, client_msg).await;
                     }
                     Err(e) => {
                         let _ = tx.send(ServerWsMessage::Error {
@@ -232,6 +251,7 @@ async fn handle_socket(
 async fn handle_client_message(
     state: &AppState,
     user_id: &str,
+    conn_id: Uuid,
     room_code: &str,
     tx: &mpsc::UnboundedSender<ServerWsMessage>,
     msg: ClientWsMessage,
@@ -250,12 +270,16 @@ async fn handle_client_message(
             let updated = {
                 let mut guard = state.players.write().await;
                 if let Some(session) = guard.get_mut(user_id) {
-                    session.presence.x = x;
-                    session.presence.y = y;
-                    session.presence.dir = dir;
-                    session.presence.moving = moving;
-                    session.presence.zone = zone.clone();
-                    true
+                    if session.conn_id != conn_id || session.room_code != room_code {
+                        false
+                    } else {
+                        session.presence.x = x;
+                        session.presence.y = y;
+                        session.presence.dir = dir;
+                        session.presence.moving = moving;
+                        session.presence.zone = zone.clone();
+                        true
+                    }
                 } else {
                     false
                 }
@@ -277,8 +301,46 @@ async fn handle_client_message(
                     .await;
             }
         }
-        ClientWsMessage::SetStatus { work_status } => {
-            state.update_online_work_status(user_id, work_status).await;
+        ClientWsMessage::SetStatus {
+            work_status,
+            work_type,
+        } => {
+            let normalized_wt = work_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| normalize_work_type(Some(s)));
+
+            if let Some(ref wt) = normalized_wt {
+                let _ = sqlx::query("UPDATE users SET work_type = ? WHERE id = ?")
+                    .bind(wt)
+                    .bind(user_id)
+                    .execute(&state.pool)
+                    .await;
+            }
+
+            let updated_player = {
+                let mut guard = state.players.write().await;
+                if let Some(session) = guard.get_mut(user_id) {
+                    if session.conn_id == conn_id && session.room_code == room_code {
+                        session.presence.work_status = work_status;
+                        if let Some(ref wt) = normalized_wt {
+                            session.presence.work_type = wt.clone();
+                        }
+                        Some(session.presence.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+
+            if let Some(player) = updated_player {
+                state
+                    .broadcast_room(room_code, &ServerWsMessage::PlayerUpdated { player }, None)
+                    .await;
+            }
         }
         ClientWsMessage::Chat { zone, content } => {
             let trimmed = content.trim();
@@ -367,10 +429,14 @@ async fn handle_client_message(
             let updated_player = {
                 let mut guard = state.players.write().await;
                 if let Some(session) = guard.get_mut(user_id) {
-                    session.presence.mic_on = mic_on;
-                    session.presence.screen_sharing = screen_sharing;
-                    session.presence.voice_room = voice_room;
-                    Some(session.presence.clone())
+                    if session.conn_id == conn_id && session.room_code == room_code {
+                        session.presence.mic_on = mic_on;
+                        session.presence.screen_sharing = screen_sharing;
+                        session.presence.voice_room = voice_room;
+                        Some(session.presence.clone())
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }

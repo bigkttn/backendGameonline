@@ -12,7 +12,9 @@ use uuid::Uuid;
 
 use crate::auth::{self, AuthUser};
 use crate::error::AppError;
-use crate::models::{CreateRoomRequest, JoinRoomRequest, RoomJoinResponse, RoomSummary};
+use crate::models::{
+    normalize_work_type, CreateRoomRequest, JoinRoomRequest, RoomJoinResponse, RoomSummary,
+};
 use crate::state::AppState;
 
 pub const DEFAULT_ROOM_CODE: &str = "MAIN";
@@ -33,6 +35,7 @@ pub struct RoomRow {
     pub passcode_hash: Option<String>,
     pub created_by: Option<String>,
     pub is_public: bool,
+    pub work_type: String,
     pub created_at: String,
 }
 
@@ -94,7 +97,7 @@ pub fn verify_room_token(token: &str, user_id: &str, room_code: &str, secret: &s
 pub async fn fetch_room_row(pool: &SqlitePool, code: &str) -> Result<Option<RoomRow>, AppError> {
     let row = sqlx::query(
         r#"
-        SELECT code, name, passcode_hash, created_by, is_public, created_at
+        SELECT code, name, passcode_hash, created_by, is_public, work_type, created_at
         FROM rooms
         WHERE code = ?
         "#,
@@ -109,6 +112,7 @@ pub async fn fetch_room_row(pool: &SqlitePool, code: &str) -> Result<Option<Room
         passcode_hash: r.get("passcode_hash"),
         created_by: r.get("created_by"),
         is_public: r.get::<i64, _>("is_public") != 0,
+        work_type: normalize_work_type(r.try_get::<String, _>("work_type").ok().as_deref()),
         created_at: r.get("created_at"),
     }))
 }
@@ -119,6 +123,7 @@ fn to_summary(row: &RoomRow, online_count: usize) -> RoomSummary {
         name: row.name.clone(),
         has_passcode: row.passcode_hash.is_some(),
         is_public: row.is_public,
+        work_type: row.work_type.clone(),
         online_count,
         created_by: row.created_by.clone(),
         created_at: row.created_at.clone(),
@@ -131,7 +136,7 @@ pub async fn list_rooms(
 ) -> Result<Json<Value>, AppError> {
     let rows = sqlx::query(
         r#"
-        SELECT code, name, passcode_hash, created_by, is_public, created_at
+        SELECT code, name, passcode_hash, created_by, is_public, work_type, created_at
         FROM rooms
         WHERE is_public = 1 OR created_by = ? OR code = 'MAIN'
         ORDER BY CASE WHEN code = 'MAIN' THEN 0 ELSE 1 END, created_at DESC
@@ -151,6 +156,9 @@ pub async fn list_rooms(
                 passcode_hash: r.get("passcode_hash"),
                 created_by: r.get("created_by"),
                 is_public: r.get::<i64, _>("is_public") != 0,
+                work_type: normalize_work_type(
+                    r.try_get::<String, _>("work_type").ok().as_deref(),
+                ),
                 created_at: r.get("created_at"),
             };
             let online = *counts.get(&row.code).unwrap_or(&0);
@@ -223,12 +231,13 @@ pub async fn create_room(
     };
 
     let is_public = req.is_public.unwrap_or(true);
+    let work_type = normalize_work_type(req.work_type.as_deref());
     let created_at = Utc::now().to_rfc3339();
 
     sqlx::query(
         r#"
-        INSERT INTO rooms (code, name, passcode_hash, created_by, is_public, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO rooms (code, name, passcode_hash, created_by, is_public, work_type, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(&code)
@@ -236,6 +245,7 @@ pub async fn create_room(
     .bind(&passcode_hash)
     .bind(&user.id)
     .bind(if is_public { 1 } else { 0 })
+    .bind(&work_type)
     .bind(&created_at)
     .execute(&state.pool)
     .await?;
@@ -246,6 +256,7 @@ pub async fn create_room(
         name,
         has_passcode: passcode_hash.is_some(),
         is_public,
+        work_type,
         online_count: 0,
         created_by: Some(user.id),
         created_at,

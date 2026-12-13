@@ -64,6 +64,25 @@ impl AttendanceEventType {
     }
 }
 
+pub const DEFAULT_WORK_TYPE: &str = "general";
+
+pub fn normalize_work_type(raw: Option<&str>) -> String {
+    match raw
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("dev") => "dev".to_string(),
+        Some("design") => "design".to_string(),
+        Some("meeting") => "meeting".to_string(),
+        Some("ops") => "ops".to_string(),
+        Some("support") => "support".to_string(),
+        Some("admin") => "admin".to_string(),
+        Some("general") => "general".to_string(),
+        _ => DEFAULT_WORK_TYPE.to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     pub id: String,
@@ -73,6 +92,7 @@ pub struct User {
     pub department: String,
     pub avatar_color: String,
     pub avatar_accessory: String,
+    pub work_type: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +105,7 @@ pub struct AttendanceEvent {
     pub work_date: String,
     pub occurred_at: String,
     pub note: Option<String>,
+    pub work_type: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +113,7 @@ pub struct DailySummary {
     pub user_id: String,
     pub display_name: String,
     pub department: String,
+    pub work_type: String,
     pub work_date: String,
     pub clock_in_at: Option<String>,
     pub lunch_start_at: Option<String>,
@@ -113,6 +135,7 @@ pub struct PlayerPresence {
     pub department: String,
     pub avatar_color: String,
     pub avatar_accessory: String,
+    pub work_type: String,
     pub x: f64,
     pub y: f64,
     pub dir: Direction,
@@ -146,6 +169,8 @@ pub enum ClientWsMessage {
     },
     SetStatus {
         work_status: WorkStatus,
+        #[serde(default)]
+        work_type: Option<String>,
     },
     Chat {
         zone: String,
@@ -216,6 +241,8 @@ pub struct RegisterRequest {
     pub department: Option<String>,
     pub avatar_color: Option<String>,
     pub avatar_accessory: Option<String>,
+    #[serde(default)]
+    pub work_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -236,12 +263,16 @@ pub struct UpdateAvatarRequest {
     pub avatar_color: Option<String>,
     pub avatar_accessory: Option<String>,
     pub department: Option<String>,
+    #[serde(default)]
+    pub work_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct RecordAttendanceRequest {
     pub event_type: AttendanceEventType,
     pub note: Option<String>,
+    #[serde(default)]
+    pub work_type: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -269,6 +300,7 @@ pub struct RoomSummary {
     pub name: String,
     pub has_passcode: bool,
     pub is_public: bool,
+    pub work_type: String,
     pub online_count: usize,
     pub created_by: Option<String>,
     pub created_at: String,
@@ -280,6 +312,8 @@ pub struct CreateRoomRequest {
     pub code: Option<String>,
     pub passcode: Option<String>,
     pub is_public: Option<bool>,
+    #[serde(default)]
+    pub work_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -14,7 +14,8 @@ use sqlx::Row;
 use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::models::{
-    AttendanceEvent, AttendanceEventType, DailySummary, RecordAttendanceRequest, User, WorkStatus,
+    normalize_work_type, AttendanceEvent, AttendanceEventType, DailySummary,
+    RecordAttendanceRequest, User, WorkStatus,
 };
 use crate::state::AppState;
 
@@ -222,11 +223,17 @@ pub fn compute_daily_summary(
     };
 
     let allowed_actions = allowed_actions_for_events(events);
+    let work_type = events
+        .last()
+        .map(|ev| ev.work_type.clone())
+        .filter(|wt| !wt.is_empty())
+        .unwrap_or_else(|| user.work_type.clone());
 
     DailySummary {
         user_id: user.id.clone(),
         display_name: user.display_name.clone(),
         department: user.department.clone(),
+        work_type,
         work_date: work_date.to_string(),
         clock_in_at,
         lunch_start_at,
@@ -273,7 +280,7 @@ pub async fn fetch_user_events_for_date(
 ) -> Result<Vec<AttendanceEvent>, AppError> {
     let rows = sqlx::query(
         r#"
-        SELECT ae.id, ae.user_id, u.display_name, ae.event_type, ae.work_date, ae.occurred_at, ae.note
+        SELECT ae.id, ae.user_id, u.display_name, ae.event_type, ae.work_date, ae.occurred_at, ae.note, ae.work_type
         FROM attendance_events ae
         JOIN users u ON u.id = ae.user_id
         WHERE ae.user_id = ? AND ae.work_date = ?
@@ -301,6 +308,7 @@ fn rows_to_events(rows: Vec<sqlx::sqlite::SqliteRow>) -> Vec<AttendanceEvent> {
                 work_date: r.get("work_date"),
                 occurred_at: r.get("occurred_at"),
                 note: r.get("note"),
+                work_type: normalize_work_type(r.try_get::<String, _>("work_type").ok().as_deref()),
             })
         })
         .collect()
@@ -325,7 +333,7 @@ pub async fn get_user_today_summary(
 
 pub async fn record_event(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    AuthUser(mut user): AuthUser,
     Json(req): Json<RecordAttendanceRequest>,
 ) -> Result<Json<Value>, AppError> {
     let now_utc = Utc::now();
@@ -337,12 +345,21 @@ pub async fn record_event(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let explicit_work_type = req
+        .work_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| normalize_work_type(Some(s)));
+    let effective_work_type = explicit_work_type
+        .clone()
+        .unwrap_or_else(|| user.work_type.clone());
 
     let mut tx = state.pool.begin().await?;
 
     let rows = sqlx::query(
         r#"
-        SELECT id, user_id, event_type, work_date, occurred_at, note
+        SELECT id, user_id, event_type, work_date, occurred_at, note, work_type
         FROM attendance_events
         WHERE user_id = ? AND work_date = ?
         ORDER BY occurred_at ASC, id ASC
@@ -360,8 +377,8 @@ pub async fn record_event(
 
     let result = sqlx::query(
         r#"
-        INSERT INTO attendance_events (user_id, event_type, work_date, occurred_at, note)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO attendance_events (user_id, event_type, work_date, occurred_at, note, work_type)
+        VALUES (?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(&user.id)
@@ -369,8 +386,18 @@ pub async fn record_event(
     .bind(&work_date)
     .bind(&occurred_at)
     .bind(&note)
+    .bind(&effective_work_type)
     .execute(&mut *tx)
     .await?;
+
+    if let Some(ref wt) = explicit_work_type {
+        sqlx::query("UPDATE users SET work_type = ? WHERE id = ?")
+            .bind(wt)
+            .bind(&user.id)
+            .execute(&mut *tx)
+            .await?;
+        user.work_type = wt.clone();
+    }
 
     let event = AttendanceEvent {
         id: result.last_insert_rowid(),
@@ -380,12 +407,19 @@ pub async fn record_event(
         work_date: work_date.clone(),
         occurred_at,
         note,
+        work_type: effective_work_type.clone(),
     };
 
     tx.commit().await?;
 
     let new_status = event_to_work_status(req.event_type);
-    state.update_online_work_status(&user.id, new_status).await;
+    state
+        .update_online_work_status_and_type(
+            &user.id,
+            new_status,
+            explicit_work_type.as_deref(),
+        )
+        .await;
 
     existing.push(event.clone());
     let online_status = state.online_statuses_map().await.get(&user.id).copied();
@@ -407,7 +441,7 @@ pub async fn record_event(
 async fn load_all_users(pool: &sqlx::SqlitePool) -> Result<Vec<User>, AppError> {
     let rows = sqlx::query(
         r#"
-        SELECT id, username, display_name, role, department, avatar_color, avatar_accessory
+        SELECT id, username, display_name, role, department, avatar_color, avatar_accessory, work_type
         FROM users
         ORDER BY display_name ASC, username ASC
         "#,
@@ -425,6 +459,7 @@ async fn load_all_users(pool: &sqlx::SqlitePool) -> Result<Vec<User>, AppError> 
             department: r.get("department"),
             avatar_color: r.get("avatar_color"),
             avatar_accessory: r.get("avatar_accessory"),
+            work_type: normalize_work_type(r.try_get::<String, _>("work_type").ok().as_deref()),
         })
         .collect())
 }
@@ -440,7 +475,7 @@ pub async fn get_today(
 
     let rows = sqlx::query(
         r#"
-        SELECT ae.id, ae.user_id, u.display_name, ae.event_type, ae.work_date, ae.occurred_at, ae.note
+        SELECT ae.id, ae.user_id, u.display_name, ae.event_type, ae.work_date, ae.occurred_at, ae.note, ae.work_type
         FROM attendance_events ae
         JOIN users u ON u.id = ae.user_id
         WHERE ae.work_date = ?
@@ -533,7 +568,7 @@ async fn query_history_data(
     let rows = if scope == "me" {
         sqlx::query(
             r#"
-            SELECT ae.id, ae.user_id, u.display_name, ae.event_type, ae.work_date, ae.occurred_at, ae.note
+            SELECT ae.id, ae.user_id, u.display_name, ae.event_type, ae.work_date, ae.occurred_at, ae.note, ae.work_type
             FROM attendance_events ae
             JOIN users u ON u.id = ae.user_id
             WHERE ae.user_id = ? AND ae.work_date >= ? AND ae.work_date <= ?
@@ -548,7 +583,7 @@ async fn query_history_data(
     } else {
         sqlx::query(
             r#"
-            SELECT ae.id, ae.user_id, u.display_name, ae.event_type, ae.work_date, ae.occurred_at, ae.note
+            SELECT ae.id, ae.user_id, u.display_name, ae.event_type, ae.work_date, ae.occurred_at, ae.note, ae.work_type
             FROM attendance_events ae
             JOIN users u ON u.id = ae.user_id
             WHERE ae.work_date >= ? AND ae.work_date <= ?
@@ -618,7 +653,7 @@ fn format_bangkok_opt(ts: Option<&str>) -> String {
 }
 
 pub fn build_attendance_csv(summaries: &[DailySummary]) -> String {
-    let mut out = String::from("\u{FEFF}work_date,user_id,display_name,department,clock_in_at,lunch_start_at,lunch_end_at,clock_out_at,morning_minutes,afternoon_minutes,lunch_minutes,total_work_minutes,current_status\r\n");
+    let mut out = String::from("\u{FEFF}work_date,user_id,display_name,department,work_type,clock_in_at,lunch_start_at,lunch_end_at,clock_out_at,morning_minutes,afternoon_minutes,lunch_minutes,total_work_minutes,current_status\r\n");
 
     for s in summaries {
         let row = [
@@ -626,6 +661,7 @@ pub fn build_attendance_csv(summaries: &[DailySummary]) -> String {
             csv_escape(&s.user_id),
             csv_escape(&s.display_name),
             csv_escape(&s.department),
+            csv_escape(&s.work_type),
             csv_escape(&format_bangkok_opt(s.clock_in_at.as_deref())),
             csv_escape(&format_bangkok_opt(s.lunch_start_at.as_deref())),
             csv_escape(&format_bangkok_opt(s.lunch_end_at.as_deref())),

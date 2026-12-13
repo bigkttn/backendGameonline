@@ -1,4 +1,4 @@
-import { Container, Graphics, Text } from 'pixi.js';
+import { Container, Graphics, Rectangle, Text } from 'pixi.js';
 import type { PlayerPresence, WorkStatus } from '../types/protocol';
 import {
   type Direction,
@@ -119,12 +119,11 @@ export function renderOfficeMap(
 
   // Doorway floor threshold strips
   const thresholds = [
-    { x: 202, y: 612, w: 116, h: 16 }, // Reception <-> Work Zone
+    { x: 176, y: 612, w: 168, h: 16 }, // Reception <-> Work Zone (wide 170px corridor)
     { x: 512, y: 762, w: 16, h: 136 }, // Reception <-> Lounge
     { x: 682, y: 612, w: 136, h: 16 }, // Work Zone <-> Lounge
     { x: 972, y: 122, w: 16, h: 116 }, // Work Zone <-> Meeting A
     { x: 972, y: 412, w: 16, h: 116 }, // Work Zone <-> Meeting B
-    { x: 1222, y: 312, w: 116, h: 16 }, // Meeting A <-> Meeting B
     { x: 1222, y: 612, w: 116, h: 16 }, // Meeting B <-> Lounge
   ];
   for (const t of thresholds) {
@@ -161,6 +160,18 @@ export function renderOfficeMap(
   const furnGfx = new Graphics();
   for (const item of FURNITURE_ITEMS) {
     drawFurniture(furnGfx, item);
+  }
+  // Lounge beanbags (matching 3D beanbag.glb placements)
+  for (const [bx, by] of [
+    [930, 932],
+    [1188, 782],
+  ]) {
+    furnGfx.circle(bx + 2, by + 3, 18).fill({ color: 0x020617, alpha: 0.35 });
+    furnGfx
+      .circle(bx, by, 17)
+      .fill({ color: 0x6366f1, alpha: 0.78 })
+      .stroke({ width: 1.5, color: 0xa5b4fc, alpha: 0.65 });
+    furnGfx.circle(bx - 3, by - 3, 7).fill({ color: 0x818cf8, alpha: 0.4 });
   }
   furnitureLayer.addChild(furnGfx);
 
@@ -259,7 +270,7 @@ function drawFurniture(g: Graphics, item: FurnitureItem): void {
     }
     case 'desk_pod': {
       // Draw ergonomic chairs slightly behind & in front (non-colliding!)
-      const chairXs = [x + 48, x + width - 48];
+      const chairXs = [x + 54, x + width - 54];
       for (const cx of chairXs) {
         // Upper chairs
         g.circle(cx, y - 10, 12).fill({ color: 0x1e293b }).stroke({ width: 1.5, color: 0x475569 });
@@ -302,7 +313,7 @@ function drawFurniture(g: Graphics, item: FurnitureItem): void {
     }
     case 'conference_table': {
       // 6 chairs around table
-      const cols = [x + 42, x + width / 2, x + width - 42];
+      const cols = [x + 40, x + width / 2, x + width - 40];
       for (const cx of cols) {
         g.circle(cx, y - 14, 12).fill({ color: 0x2e1065 }).stroke({ width: 1.5, color: 0xa855f7, alpha: 0.7 });
         g.circle(cx, y + height + 14, 12).fill({ color: 0x2e1065 }).stroke({ width: 1.5, color: 0xa855f7, alpha: 0.7 });
@@ -318,10 +329,10 @@ function drawFurniture(g: Graphics, item: FurnitureItem): void {
     }
     case 'standup_table': {
       const stools = [
-        [x + width / 2, y - 14],
-        [x + width / 2, y + height + 14],
-        [x - 14, y + height / 2],
-        [x + width + 14, y + height / 2],
+        [x + 44, y - 14],
+        [x + width - 44, y - 14],
+        [x + 44, y + height + 14],
+        [x + width - 44, y + height + 14],
       ];
       for (const [sx, sy] of stools) {
         g.circle(sx, sy, 11).fill({ color: 0x083344 }).stroke({ width: 1.5, color: 0x06b6d4, alpha: 0.75 });
@@ -449,8 +460,11 @@ export class AvatarVisual {
 
     this.container.eventMode = 'static';
     this.container.cursor = 'pointer';
+    // Restrict click hit-test to the avatar + name pill so clicks inside the 220px proximity ring walk normally!
+    this.container.hitArea = new Rectangle(-26, -38, 52, 76);
 
     this.proximityRing = new Graphics();
+    this.proximityRing.eventMode = 'none';
     this.proximityRing.visible = isSelf;
     if (isSelf) {
       this.proximityRing
@@ -461,6 +475,7 @@ export class AvatarVisual {
     this.container.addChild(this.proximityRing);
 
     this.speakingRing = new Graphics();
+    this.speakingRing.eventMode = 'none';
     this.container.addChild(this.speakingRing);
 
     this.shadow = new Graphics();
@@ -634,6 +649,11 @@ export class AvatarVisual {
       g.ellipse(5, 10 - stride * 0.6, 4.2, 2.8).fill({ color: 0x1e293b });
     }
 
+    // Backpack goes behind torso when facing down/side, or on back when facing up
+    if (this.player.avatar_accessory === 'backpack' && dir !== 'up') {
+      g.roundRect(-9, -6, 18, 15, 4).fill({ color: 0x334155 }).stroke({ width: 1, color: 0x64748b });
+    }
+
     // Torso / shirt
     g.roundRect(-11, -8, 22, 19, 8)
       .fill({ color: bodyColor })
@@ -641,6 +661,11 @@ export class AvatarVisual {
 
     // Collar / subtle shirt highlight
     g.roundRect(-7, -6, 14, 5, 3).fill({ color: 0xffffff, alpha: 0.14 });
+
+    if (this.player.avatar_accessory === 'backpack' && dir === 'up') {
+      g.roundRect(-8, -5, 16, 14, 4).fill({ color: 0x334155 }).stroke({ width: 1.2, color: 0x94a3b8 });
+      g.roundRect(-5, 0, 10, 6, 2).fill({ color: 0x475569 });
+    }
 
     // Hands
     const handOffsetX = dir === 'left' ? -2 : dir === 'right' ? 2 : 0;
@@ -705,6 +730,60 @@ export class AvatarVisual {
         // Coffee mug held in right hand
         g.roundRect(10, -2, 6, 7, 1.5).fill({ color: 0xf8fafc }).stroke({ width: 1, color: 0x78350f });
         g.rect(11, -1, 4, 2).fill({ color: 0x78350f });
+        break;
+      }
+      case 'crown': {
+        g.poly([-8, headY - 9, -9, headY - 17, -4, headY - 13, 0, headY - 19, 4, headY - 13, 9, headY - 17, 8, headY - 9])
+          .fill({ color: 0xfacc15 })
+          .stroke({ width: 1, color: 0x854d0e });
+        g.circle(0, headY - 12, 1.6).fill({ color: 0xef4444 });
+        break;
+      }
+      case 'cat_ears': {
+        g.arc(0, headY - 2, 10.6, Math.PI, 0).stroke({ width: 2, color: 0x1e293b });
+        g.poly([-9, headY - 8, -11, headY - 17, -3, headY - 11]).fill({ color: 0x1e293b });
+        g.poly([9, headY - 8, 11, headY - 17, 3, headY - 11]).fill({ color: 0x1e293b });
+        g.poly([-8, headY - 9, -9.5, headY - 14.5, -4.5, headY - 10.5]).fill({ color: 0xf472b6 });
+        g.poly([8, headY - 9, 9.5, headY - 14.5, 4.5, headY - 10.5]).fill({ color: 0xf472b6 });
+        break;
+      }
+      case 'vr_headset': {
+        if (dir !== 'up') {
+          g.roundRect(-9.5 + eyeShiftX * 0.7, headY - 3, 19, 7, 3)
+            .fill({ color: 0xf1f5f9 })
+            .stroke({ width: 1.2, color: 0x334155 });
+          g.rect(-7 + eyeShiftX * 0.7, headY - 0.5, 14, 2).fill({ color: 0x22d3ee });
+        } else {
+          g.rect(-10, headY - 2, 20, 4).fill({ color: 0x6366f1 });
+        }
+        break;
+      }
+      case 'wizard_hat': {
+        g.ellipse(0, headY - 8, 14, 4).fill({ color: 0x4338ca }).stroke({ width: 1, color: 0x1e1b4b });
+        g.poly([-8, headY - 8, 1, headY - 24, 8, headY - 8]).fill({ color: 0x4f46e5 });
+        g.rect(-7.5, headY - 11, 15, 2.5).fill({ color: 0xfacc15 });
+        break;
+      }
+      case 'halo': {
+        g.ellipse(0, headY - 15, 9.5, 3.2).stroke({ width: 2.4, color: 0xfde047 });
+        break;
+      }
+      case 'sunglasses': {
+        if (dir !== 'up') {
+          g.roundRect(-8 + eyeShiftX, headY - 2, 6.8, 4.8, 1.5)
+            .fill({ color: 0x0f172a })
+            .stroke({ width: 1.1, color: 0xfacc15 });
+          g.roundRect(1.2 + eyeShiftX, headY - 2, 6.8, 4.8, 1.5)
+            .fill({ color: 0x0f172a })
+            .stroke({ width: 1.1, color: 0xfacc15 });
+          g.moveTo(-1.2 + eyeShiftX, headY)
+            .lineTo(1.2 + eyeShiftX, headY)
+            .stroke({ width: 1.2, color: 0xfacc15 });
+        }
+        break;
+      }
+      case 'backpack': {
+        // Rendered around torso in redrawCharacter
         break;
       }
       default:

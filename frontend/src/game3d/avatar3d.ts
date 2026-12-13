@@ -1,7 +1,20 @@
 import * as THREE from "three";
 import { PROXIMITY_RADIUS } from "../game/officeMap";
 import type { PlayerPresence, WorkStatus } from "../types/protocol";
+import { loadGltfClone } from "./gltfCache";
 import { WORLD_SCALE } from "./officeScene3d";
+
+const ACCESSORY_GLB_PATHS: Record<string, string> = {
+  headphones: "/models/accessories/headphones_pro.glb",
+  cap: "/models/accessories/cap_pro.glb",
+  crown: "/models/accessories/crown.glb",
+  cat_ears: "/models/accessories/cat_ears.glb",
+  vr_headset: "/models/accessories/vr_headset.glb",
+  wizard_hat: "/models/accessories/wizard_hat.glb",
+  halo: "/models/accessories/halo.glb",
+  sunglasses: "/models/accessories/sunglasses.glb",
+  backpack: "/models/accessories/backpack.glb",
+};
 
 const STATUS_HEX: Record<WorkStatus, string> = {
   working: "#10b981",
@@ -110,6 +123,8 @@ export class Avatar3D {
   private nameplateTex: THREE.CanvasTexture | null = null;
   private nameplateKey = "";
   private currentAccessory = "";
+  private accessorySeq = 0;
+  private disposed = false;
 
   private walkPhase = 0;
   private sitting = false;
@@ -340,11 +355,11 @@ export class Avatar3D {
     }
   }
 
-  private rebuildAccessory(acc: string): void {
+  private clearAccessoryGroup(): void {
     while (this.accessoryGroup.children.length > 0) {
       const child = this.accessoryGroup.children.pop()!;
       child.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
+        if (obj instanceof THREE.Mesh && !obj.userData.isSharedGltf) {
           obj.geometry.dispose();
           if (Array.isArray(obj.material)) {
             obj.material.forEach((m) => m.dispose());
@@ -354,7 +369,33 @@ export class Avatar3D {
         }
       });
     }
+  }
 
+  private rebuildAccessory(acc: string): void {
+    const seq = ++this.accessorySeq;
+    this.clearAccessoryGroup();
+    if (!acc || acc === "none") return;
+
+    const glbUrl = ACCESSORY_GLB_PATHS[acc];
+    if (glbUrl) {
+      void loadGltfClone(glbUrl).then((clone) => {
+        if (this.disposed || seq !== this.accessorySeq) return;
+        if (clone) {
+          clone.position.set(0, 0, 0);
+          clone.rotation.set(0, 0, 0);
+          clone.scale.set(1, 1, 1);
+          this.accessoryGroup.add(clone);
+        } else {
+          this.buildProceduralAccessory(acc);
+        }
+      });
+      return;
+    }
+
+    this.buildProceduralAccessory(acc);
+  }
+
+  private buildProceduralAccessory(acc: string): void {
     if (acc === "headphones") {
       const bandMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4, metalness: 0.5 });
       const cupMat = new THREE.MeshStandardMaterial({
@@ -372,8 +413,13 @@ export class Avatar3D {
       rightCup.rotation.z = Math.PI / 2;
       rightCup.position.set(0.3, 0.0, 0);
       this.accessoryGroup.add(band, leftCup, rightCup);
-    } else if (acc === "glasses") {
-      const frameMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.3, metalness: 0.6 });
+    } else if (acc === "glasses" || acc === "sunglasses") {
+      const isSun = acc === "sunglasses";
+      const frameMat = new THREE.MeshStandardMaterial({
+        color: isSun ? 0xfacc15 : 0x0f172a,
+        roughness: 0.3,
+        metalness: 0.65,
+      });
       const leftLens = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.014, 6, 14), frameMat);
       leftLens.position.set(-0.1, 0.02, 0.275);
       const rightLens = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.014, 6, 14), frameMat);
@@ -381,6 +427,15 @@ export class Avatar3D {
       const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.018, 0.018), frameMat);
       bridge.position.set(0, 0.03, 0.28);
       this.accessoryGroup.add(leftLens, rightLens, bridge);
+      if (isSun) {
+        const tintMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.1, metalness: 0.2 });
+        const tintGeo = new THREE.CircleGeometry(0.068, 12);
+        const lTint = new THREE.Mesh(tintGeo, tintMat);
+        lTint.position.set(-0.1, 0.02, 0.276);
+        const rTint = new THREE.Mesh(tintGeo.clone(), tintMat);
+        rTint.position.set(0.1, 0.02, 0.276);
+        this.accessoryGroup.add(lTint, rTint);
+      }
     } else if (acc === "cap") {
       const capMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.65 });
       const dome = new THREE.Mesh(
@@ -399,6 +454,51 @@ export class Avatar3D {
       const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.074, 0.08, 10), sleeveMat);
       sleeve.position.set(0.45, -0.58, 0.24);
       this.accessoryGroup.add(cup, sleeve);
+    } else if (acc === "crown") {
+      const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.25, metalness: 0.85 });
+      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.16, 6, 1, true), goldMat);
+      crown.position.y = 0.32;
+      this.accessoryGroup.add(crown);
+    } else if (acc === "cat_ears") {
+      const earMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 });
+      const earGeo = new THREE.ConeGeometry(0.09, 0.2, 4);
+      const lEar = new THREE.Mesh(earGeo, earMat);
+      lEar.position.set(-0.18, 0.31, 0);
+      lEar.rotation.z = 0.28;
+      const rEar = new THREE.Mesh(earGeo.clone(), earMat);
+      rEar.position.set(0.18, 0.31, 0);
+      rEar.rotation.z = -0.28;
+      this.accessoryGroup.add(lEar, rEar);
+    } else if (acc === "vr_headset") {
+      const visorMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 });
+      const glowMat = new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x06b6d4, emissiveIntensity: 0.9 });
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.16, 0.18), visorMat);
+      visor.position.set(0, 0.02, 0.24);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.04, 0.02), glowMat);
+      strip.position.set(0, 0.02, 0.335);
+      this.accessoryGroup.add(visor, strip);
+    } else if (acc === "wizard_hat") {
+      const hatMat = new THREE.MeshStandardMaterial({ color: 0x4338ca, roughness: 0.7 });
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.04, 16), hatMat);
+      brim.position.y = 0.22;
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.48, 14), hatMat);
+      cone.position.y = 0.46;
+      this.accessoryGroup.add(brim, cone);
+    } else if (acc === "halo") {
+      const haloMat = new THREE.MeshStandardMaterial({
+        color: 0xfde047,
+        emissive: 0xfacc15,
+        emissiveIntensity: 0.85,
+      });
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.028, 10, 24), haloMat);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 0.42;
+      this.accessoryGroup.add(ring);
+    } else if (acc === "backpack") {
+      const packMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.75 });
+      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.5, 0.24), packMat);
+      pack.position.set(0, -0.52, -0.28);
+      this.accessoryGroup.add(pack);
     }
   }
 
@@ -413,6 +513,10 @@ export class Avatar3D {
 
   public setSitting(sitting: boolean): void {
     this.sitting = sitting;
+  }
+
+  public setNameplateVisible(visible: boolean): void {
+    this.nameplateSprite.visible = visible;
   }
 
   public triggerSquash(amplitude = 0.24): void {
@@ -485,9 +589,11 @@ export class Avatar3D {
   }
 
   public dispose(): void {
+    this.disposed = true;
+    this.accessorySeq++;
     this.nameplateTex?.dispose();
     for (const g of this.geos) g.dispose();
     for (const m of this.mats) m.dispose();
-    this.rebuildAccessory("");
+    this.clearAccessoryGroup();
   }
 }

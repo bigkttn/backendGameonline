@@ -107,11 +107,19 @@ impl AppState {
         counts
     }
 
-    pub async fn update_online_work_status(&self, user_id: &str, status: crate::models::WorkStatus) {
+    pub async fn update_online_work_status_and_type(
+        &self,
+        user_id: &str,
+        status: crate::models::WorkStatus,
+        work_type: Option<&str>,
+    ) {
         let updated = {
             let mut guard = self.players.write().await;
             if let Some(session) = guard.get_mut(user_id) {
                 session.presence.work_status = status;
+                if let Some(wt) = work_type {
+                    session.presence.work_type = wt.to_string();
+                }
                 Some((session.room_code.clone(), session.presence.clone()))
             } else {
                 None
@@ -124,6 +132,11 @@ impl AppState {
         }
     }
 
+    pub async fn update_online_work_status(&self, user_id: &str, status: crate::models::WorkStatus) {
+        self.update_online_work_status_and_type(user_id, status, None)
+            .await;
+    }
+
     pub async fn update_online_profile(&self, user: &crate::models::User) {
         let updated = {
             let mut guard = self.players.write().await;
@@ -132,6 +145,7 @@ impl AppState {
                 session.presence.department = user.department.clone();
                 session.presence.avatar_color = user.avatar_color.clone();
                 session.presence.avatar_accessory = user.avatar_accessory.clone();
+                session.presence.work_type = user.work_type.clone();
                 Some((session.room_code.clone(), session.presence.clone()))
             } else {
                 None

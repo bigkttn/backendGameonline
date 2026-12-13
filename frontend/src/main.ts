@@ -13,10 +13,11 @@ import type {
   RoomJoinResponse,
   User,
   WorkStatus,
-  ZoneId,
+  WorkType,
 } from "./types/protocol";
 import { AttendanceBar, type RoomBadgeState } from "./ui/AttendanceBar";
 import { AuthModal } from "./ui/AuthModal";
+import { CustomizeModal } from "./ui/CustomizeModal";
 import { HistoryModal } from "./ui/HistoryModal";
 import { InteractPrompt } from "./ui/InteractPrompt";
 import { MediaDock, type ViewMode } from "./ui/MediaDock";
@@ -36,6 +37,7 @@ function mustEl(id: string): HTMLElement {
 
 class WorkSpaceApp {
   private gameStageEl = mustEl("game-stage");
+  private hudShellEl = mustEl("hud-shell");
   private toast = new ToastManager(mustEl("toast-root"));
   private soundFx = new SoundFxService();
   private ws = new WsClient();
@@ -50,6 +52,7 @@ class WorkSpaceApp {
   private authModal: AuthModal;
   private historyModal: HistoryModal;
   private roomModal: RoomModal;
+  private customizeModal: CustomizeModal;
 
   private engine: IOfficeEngine | null = null;
   private currentUser: User | null = null;
@@ -61,13 +64,16 @@ class WorkSpaceApp {
     code: "MAIN",
     name: "ออฟฟิศหลัก (Main Office)",
     hasPasscode: false,
+    workType: "general",
   };
   private currentRoomToken: string | null = null;
+  private inRoom = false;
 
   private chatInputFocused = false;
   private historyOpen = false;
   private authOpen = false;
   private roomOpen = false;
+  private customizeOpen = false;
   private reducedMotion = false;
   private viewMode: ViewMode = "3d";
   private botsEnabled = false;
@@ -91,6 +97,10 @@ class WorkSpaceApp {
       document.documentElement.classList.add("reduced-motion");
     }
 
+    // Prevent iOS/Safari long-press selection / context menu on canvas
+    this.gameStageEl.addEventListener("contextmenu", (e) => e.preventDefault());
+    this.gameStageEl.addEventListener("selectstart", (e) => e.preventDefault());
+
     this.rtc = new RtcManager(this.ws, {
       onStateChange: (snapshot) => {
         this.mediaDock.setRtcState(snapshot);
@@ -103,20 +113,15 @@ class WorkSpaceApp {
       },
     });
 
-    this.attendanceBar = new AttendanceBar(mustEl("attendance-bar-root"), {
-      onAttendanceAction: (eventType) => this.handleAttendanceAction(eventType),
-      onStatusChange: (status) => this.handleStatusChange(status),
-      onOpenHistory: () => {
-        void this.historyModal.open();
+    this.minimapHud = new MinimapHud(
+      mustEl("minimap-root"),
+      (zoneId) => {
+        this.engine?.teleportToZone(zoneId);
       },
-      onOpenRooms: () => {
-        void this.roomModal.open({ tab: "join" });
-      },
-      onCopyInvite: () => {
-        void this.copyInviteLink();
-      },
-      onLogout: () => this.logout(),
-    });
+      (open) => {
+        this.attendanceBar.setMinimapOpen(open);
+      }
+    );
 
     this.sidebar = new Sidebar(mustEl("sidebar-root"), {
       onFocusPlayer: (userId) => {
@@ -132,11 +137,43 @@ class WorkSpaceApp {
         this.chatInputFocused = focused;
         this.syncEngineInputEnabled();
       },
+      onStateChange: (open, onlineCount, unreadCount) => {
+        this.attendanceBar.setSidebarState(open, onlineCount, unreadCount);
+      },
     });
 
-    this.minimapHud = new MinimapHud(mustEl("minimap-root"), (zoneId) => {
-      this.engine?.teleportToZone(zoneId);
+    this.attendanceBar = new AttendanceBar(mustEl("attendance-bar-root"), {
+      onAttendanceAction: (eventType) => this.handleAttendanceAction(eventType),
+      onStatusChange: (status) => this.handleStatusChange(status),
+      onWorkTypeChange: (workType) => void this.handleWorkTypeChange(workType),
+      onToggleMinimap: () => {
+        const open = this.minimapHud.toggle();
+        this.soundFx.playToggle();
+        return open;
+      },
+      onToggleSidebar: () => {
+        const open = this.sidebar.toggle();
+        this.soundFx.playToggle();
+        return open;
+      },
+      onOpenCustomize: () => {
+        if (this.currentUser) {
+          this.customizeModal.open(this.currentUser);
+        }
+      },
+      onOpenHistory: () => {
+        void this.historyModal.open();
+      },
+      onOpenRooms: () => {
+        void this.roomModal.open({ tab: "join", lobbyMode: false });
+      },
+      onCopyInvite: () => {
+        void this.copyInviteLink();
+      },
+      onLogout: () => this.logout(),
     });
+    this.attendanceBar.setMinimapOpen(this.minimapHud.isOpen());
+    this.attendanceBar.setSidebarState(this.sidebar.isOpen(), 0, 0);
 
     this.interactPrompt = new InteractPrompt(
       mustEl("interact-prompt-root"),
@@ -168,9 +205,6 @@ class WorkSpaceApp {
           }
           this.soundFx.playEmote();
         },
-        onJumpZone: (zoneId: ZoneId) => {
-          this.engine?.teleportToZone(zoneId);
-        },
         onToggleViewMode: async () => {
           const nextMode: ViewMode = this.viewMode === "3d" ? "2d" : "3d";
           this.viewMode = nextMode;
@@ -179,7 +213,7 @@ class WorkSpaceApp {
           } catch {
             // ignore
           }
-          if (this.currentUser) {
+          if (this.currentUser && this.inRoom) {
             const self = this.players.get(this.currentUser.id);
             if (self) {
               await this.mountOfficeEngine(self, this.sessionSeq);
@@ -260,7 +294,7 @@ class WorkSpaceApp {
     this.authModal = new AuthModal(mustEl("auth-modal-root"), (user) => {
       this.authOpen = false;
       this.syncEngineInputEnabled();
-      void this.startAuthenticatedSession(user);
+      void this.enterLobby(user);
     });
 
     this.historyModal = new HistoryModal(
@@ -273,9 +307,42 @@ class WorkSpaceApp {
     );
 
     this.roomModal = new RoomModal(mustEl("room-modal-root"), {
-      onJoinedRoom: (res) => this.switchRoom(res),
+      onJoinedRoom: (res) => this.enterRoom(res),
       onOpenChange: (open) => {
         this.roomOpen = open;
+        this.syncEngineInputEnabled();
+      },
+      onOpenCustomize: () => {
+        if (this.currentUser) {
+          this.customizeModal.open(this.currentUser);
+        }
+      },
+      onLogout: () => this.logout(),
+      onNotify: (msg, tone = "info") => this.toast.show(msg, tone),
+    });
+
+    this.customizeModal = new CustomizeModal(mustEl("customize-modal-root"), {
+      onSaved: (updatedUser) => {
+        this.currentUser = updatedUser;
+        this.attendanceBar.setUser(updatedUser);
+        this.roomModal.setUser(updatedUser);
+        if (this.inRoom) {
+          const self = this.players.get(updatedUser.id);
+          if (self) {
+            self.display_name = updatedUser.display_name;
+            self.department = updatedUser.department;
+            self.work_type = updatedUser.work_type;
+            self.avatar_color = updatedUser.avatar_color;
+            self.avatar_accessory = updatedUser.avatar_accessory;
+            this.engine?.upsertPlayer(self);
+            const list = Array.from(this.players.values());
+            this.sidebar.setPlayers(list);
+            this.minimapHud.setPlayers(list);
+          }
+        }
+      },
+      onOpenChange: (open) => {
+        this.customizeOpen = open;
         this.syncEngineInputEnabled();
       },
       onNotify: (msg, tone = "info") => this.toast.show(msg, tone),
@@ -301,23 +368,33 @@ class WorkSpaceApp {
     }
 
     this.currentSummary = me.attendance_today;
-    await this.startAuthenticatedSession(me.user);
+    await this.enterLobby(me.user);
   }
 
   private openAuth(): void {
+    this.inRoom = false;
+    this.hudShellEl.classList.add("hidden");
+    this.attendanceBar.setVisible(false);
+    this.minimapHud.setVisible(false);
     this.authOpen = true;
     this.syncEngineInputEnabled();
     this.authModal.open("login");
   }
 
-  private async startAuthenticatedSession(user: User): Promise<void> {
+  private async enterLobby(user: User): Promise<void> {
     const seq = ++this.sessionSeq;
     this.teardownSessionRuntime();
+    this.inRoom = false;
+    this.hudShellEl.classList.add("hidden");
+    this.attendanceBar.setVisible(false);
+    this.minimapHud.setVisible(false);
 
     this.currentUser = user;
     this.attendanceBar.setUser(user);
     this.sidebar.setSelfUserId(user.id);
     this.minimapHud.setSelfUserId(user.id);
+    this.roomModal.setUser(user);
+    this.roomModal.setCurrentRoomCode("");
 
     try {
       const todayRes = await api.getAttendanceToday();
@@ -331,97 +408,86 @@ class WorkSpaceApp {
       }
     }
 
-    const initialPresence: PlayerPresence = {
+    const prefillCode = this.readRoomCodeFromUrl() ?? undefined;
+    await this.roomModal.open({
+      tab: "join",
+      lobbyMode: true,
+      prefillCode,
+    });
+  }
+
+  private async enterRoom(res: RoomJoinResponse): Promise<void> {
+    const token = getStoredToken();
+    const user = this.currentUser;
+    if (!token || !user) return;
+
+    const seq = ++this.sessionSeq;
+
+    this.currentRoom = {
+      code: res.room.code,
+      name: res.room.name,
+      hasPasscode: res.room.has_passcode,
+      workType: res.room.work_type,
+    };
+    this.currentRoomToken = res.room_token;
+    this.inRoom = true;
+
+    this.hudShellEl.classList.remove("hidden");
+    this.attendanceBar.setRoom(this.currentRoom);
+    this.attendanceBar.setVisible(true);
+    this.minimapHud.setVisible(true);
+    this.attendanceBar.setMinimapOpen(this.minimapHud.isOpen());
+    this.roomModal.setCurrentRoomCode(res.room.code);
+    this.updateRoomQueryParam(res.room.code);
+
+    const existingSelf = this.players.get(user.id);
+    const selfPresence: PlayerPresence = {
       user_id: user.id,
       username: user.username,
       display_name: user.display_name,
       department: user.department,
+      work_type: user.work_type ?? "general",
       avatar_color: user.avatar_color,
       avatar_accessory: user.avatar_accessory,
-      x: 240,
-      y: 840,
-      dir: "down",
+      x: existingSelf?.x ?? 240,
+      y: existingSelf?.y ?? 840,
+      dir: existingSelf?.dir ?? "down",
       moving: false,
-      zone: "reception",
+      zone: existingSelf?.zone ?? "reception",
       work_status: this.currentSummary?.current_status ?? "away",
       mic_on: false,
       screen_sharing: false,
       voice_room: null,
     };
 
-    this.players.set(user.id, initialPresence);
-    this.sidebar.setPlayers([initialPresence]);
-    this.minimapHud.setPlayers([initialPresence]);
+    this.nearbyUserIds = [];
+    this.mediaDock.setNearbyCount(0);
+    this.players.clear();
+    this.players.set(user.id, selfPresence);
+    this.sidebar.setMessages([]);
+    this.sidebar.setPlayers([selfPresence]);
+    this.minimapHud.setPlayers([selfPresence]);
 
-    const token = getStoredToken();
-    const requestedCode = this.readRoomCodeFromUrl();
-    let initialRoomCode = "MAIN";
-    let initialRoomToken: string | null = null;
-    let promptPasscodeFor: { code: string; name: string } | null = null;
-
-    this.currentRoom = {
-      code: "MAIN",
-      name: "ออฟฟิศหลัก (Main Office)",
-      hasPasscode: false,
-    };
-    this.currentRoomToken = null;
-
-    if (requestedCode && requestedCode !== "MAIN") {
-      try {
-        const { room: meta } = await api.getRoom(requestedCode);
-        if (seq !== this.sessionSeq) return;
-        if (!meta.has_passcode) {
-          const joined = await api.joinRoom(meta.code);
-          if (seq !== this.sessionSeq) return;
-          initialRoomCode = joined.room.code;
-          initialRoomToken = joined.room_token;
-          this.currentRoom = {
-            code: joined.room.code,
-            name: joined.room.name,
-            hasPasscode: joined.room.has_passcode,
-          };
-          this.currentRoomToken = joined.room_token;
-        } else {
-          promptPasscodeFor = { code: meta.code, name: meta.name };
-        }
-      } catch {
-        this.updateRoomQueryParam("MAIN");
-        this.toast.show(
-          `ไม่พบรหัสห้อง ${requestedCode} — พาเข้าสู่ออฟฟิศหลักแทน`,
-          "warning",
-          3200
-        );
-      }
+    // Mount engine BEFORE opening WS so welcome/player_joined never arrive while engine is null
+    if (!this.engine) {
+      await this.mountOfficeEngine(selfPresence, seq);
+      if (seq !== this.sessionSeq) return;
+    } else {
+      this.engine.setPlayers([selfPresence]);
     }
 
-    this.attendanceBar.setRoom(this.currentRoom);
-    this.roomModal.setCurrentRoomCode(this.currentRoom.code);
-
-    if (promptPasscodeFor) {
-      this.toast.show(
-        `ห้อง ${promptPasscodeFor.name} (${promptPasscodeFor.code}) ต้องใช้รหัสผ่าน`,
-        "info",
-        3200
-      );
-      void this.roomModal.open({
-        tab: "join",
-        prefillCode: promptPasscodeFor.code,
-      });
-    }
-
-    if (token) {
-      this.ws.connect(token, initialRoomCode, initialRoomToken);
-    }
-
-    await this.mountOfficeEngine(initialPresence, seq);
-    if (seq !== this.sessionSeq) return;
-    this.engine?.setPlayers(Array.from(this.players.values()));
-
+    this.ws.connect(token, res.room.code, this.currentRoomToken);
     await this.rtc.init(user.id, user.display_name);
     if (seq !== this.sessionSeq) return;
 
     void this.refreshBotsStatus(seq);
     void this.syncVoiceContext();
+    this.soundFx.playZoneChange();
+    this.toast.show(
+      `เข้าสู่ห้อง ${res.room.name} (รหัส ${res.room.code}) แล้ว`,
+      "success",
+      2600
+    );
   }
 
   private async mountOfficeEngine(
@@ -513,6 +579,7 @@ class WorkSpaceApp {
     }
 
     engine.setReducedMotion(this.reducedMotion);
+    engine.setPlayers(Array.from(this.players.values()));
     this.syncEngineInputEnabled();
   }
 
@@ -528,6 +595,7 @@ class WorkSpaceApp {
           code: msg.room_code,
           name: msg.room_name || this.currentRoom.name,
           hasPasscode: sameCode ? this.currentRoom.hasPasscode : false,
+          workType: sameCode ? this.currentRoom.workType : "general",
         };
         this.attendanceBar.setRoom(this.currentRoom);
         this.roomModal.setCurrentRoomCode(this.currentRoom.code);
@@ -608,6 +676,10 @@ class WorkSpaceApp {
       this.minimapHud.setPlayers(list);
       if (this.currentUser && msg.player.user_id === this.currentUser.id) {
         this.attendanceBar.setStatus(msg.player.work_status);
+        if (msg.player.work_type) {
+          this.currentUser.work_type = msg.player.work_type;
+          this.attendanceBar.setUser(this.currentUser);
+        }
       }
       void this.refreshTeamToday();
       void this.syncVoiceContext();
@@ -649,7 +721,11 @@ class WorkSpaceApp {
     eventType: AttendanceEventType
   ): Promise<void> {
     try {
-      const res = await api.postAttendanceEvent(eventType);
+      const res = await api.postAttendanceEvent(
+        eventType,
+        undefined,
+        this.currentUser?.work_type
+      );
       this.currentSummary = res.attendance_today;
       this.attendanceBar.setSummary(res.attendance_today);
 
@@ -683,8 +759,38 @@ class WorkSpaceApp {
   }
 
   private handleStatusChange(status: WorkStatus): void {
-    this.ws.send({ type: "set_status", work_status: status });
+    this.ws.send({
+      type: "set_status",
+      work_status: status,
+      work_type: this.currentUser?.work_type,
+    });
     this.attendanceBar.setStatus(status);
+  }
+
+  private async handleWorkTypeChange(workType: WorkType): Promise<void> {
+    if (!this.currentUser) return;
+    try {
+      const { user } = await api.updateAvatar({ work_type: workType });
+      this.currentUser = user;
+      this.attendanceBar.setUser(user);
+      this.roomModal.setUser(user);
+
+      const curStatus =
+        this.currentSummary?.current_status ??
+        this.players.get(user.id)?.work_status ??
+        "away";
+      this.ws.send({
+        type: "set_status",
+        work_status: curStatus,
+        work_type: workType,
+      });
+      this.soundFx.playToggle();
+    } catch (err) {
+      this.toast.show(
+        err instanceof Error ? err.message : "เปลี่ยนประเภทงานไม่สำเร็จ",
+        "error"
+      );
+    }
   }
 
   private async refreshTeamToday(): Promise<void> {
@@ -704,7 +810,7 @@ class WorkSpaceApp {
       this.botsCount = status.count;
       this.mediaDock.setBotsState(status.enabled, status.count);
     } catch {
-      // ignore if bots endpoint not active yet
+      // ignore
     }
   }
 
@@ -732,7 +838,7 @@ class WorkSpaceApp {
   }
 
   private async syncVoiceContext(): Promise<void> {
-    if (!this.currentUser) return;
+    if (!this.currentUser || !this.inRoom) return;
     const isMeetingRoom =
       this.currentZone === "meeting_a" || this.currentZone === "meeting_b";
     const baseRoomId = isMeetingRoom ? this.currentZone : "proximity";
@@ -748,38 +854,6 @@ class WorkSpaceApp {
       : this.nearbyUserIds;
 
     await this.rtc.setVoiceContext(roomId, targetPeers);
-  }
-
-  private async switchRoom(res: RoomJoinResponse): Promise<void> {
-    const token = getStoredToken();
-    if (!token || !this.currentUser) return;
-
-    this.currentRoom = {
-      code: res.room.code,
-      name: res.room.name,
-      hasPasscode: res.room.has_passcode,
-    };
-    this.currentRoomToken = res.room_token;
-    this.attendanceBar.setRoom(this.currentRoom);
-    this.roomModal.setCurrentRoomCode(res.room.code);
-    this.updateRoomQueryParam(res.room.code);
-
-    this.nearbyUserIds = [];
-    this.mediaDock.setNearbyCount(0);
-    await this.rtc.setVoiceContext(`${res.room.code}:proximity`, []);
-
-    this.players.clear();
-    this.sidebar.setMessages([]);
-    this.sidebar.setPlayers([]);
-    this.minimapHud.setPlayers([]);
-
-    this.ws.connect(token, res.room.code, this.currentRoomToken);
-    this.soundFx.playZoneChange();
-    this.toast.show(
-      `เข้าสู่ห้อง ${res.room.name} (รหัส ${res.room.code}) แล้ว`,
-      "success",
-      2800
-    );
   }
 
   private async copyInviteLink(): Promise<void> {
@@ -862,7 +936,8 @@ class WorkSpaceApp {
       !this.chatInputFocused &&
       !this.historyOpen &&
       !this.authOpen &&
-      !this.roomOpen;
+      !this.roomOpen &&
+      !this.customizeOpen;
     this.engine?.setInputEnabled(enabled);
   }
 
@@ -880,6 +955,8 @@ class WorkSpaceApp {
   private logout(): void {
     this.sessionSeq += 1;
     this.roomModal.close();
+    this.customizeModal.close();
+    this.historyModal.close();
     this.teardownSessionRuntime();
     setStoredToken(null);
     this.currentUser = null;
@@ -888,6 +965,7 @@ class WorkSpaceApp {
       code: "MAIN",
       name: "ออฟฟิศหลัก (Main Office)",
       hasPasscode: false,
+      workType: "general",
     };
     this.currentRoomToken = null;
     this.attendanceBar.setUser(null);

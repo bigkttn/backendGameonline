@@ -34,9 +34,9 @@ pub const WALL_SEGMENTS: &[Rect] = &[
     Rect::new(0.0, MAP_HEIGHT - 24.0, MAP_WIDTH, 24.0),
     Rect::new(0.0, 0.0, 24.0, MAP_HEIGHT),
     Rect::new(MAP_WIDTH - 24.0, 0.0, 24.0, MAP_HEIGHT),
-    // Reception <-> Work Zone horizontal wall (doorway at x: 200..320)
-    Rect::new(24.0, 612.0, 176.0, 16.0),
-    Rect::new(320.0, 612.0, 200.0, 16.0),
+    // Reception <-> Work Zone horizontal wall (wide 170px straight doorway at x: 175..345)
+    Rect::new(24.0, 612.0, 151.0, 16.0),
+    Rect::new(345.0, 612.0, 175.0, 16.0),
     // Reception <-> Lounge vertical wall (doorway at y: 760..900)
     Rect::new(512.0, 620.0, 16.0, 140.0),
     Rect::new(512.0, 900.0, 16.0, 116.0),
@@ -50,20 +50,21 @@ pub const WALL_SEGMENTS: &[Rect] = &[
     Rect::new(972.0, 24.0, 16.0, 96.0),
     Rect::new(972.0, 240.0, 16.0, 170.0),
     Rect::new(972.0, 530.0, 16.0, 90.0),
-    // Meeting A <-> Meeting B horizontal glass wall (doorway at x: 1220..1340)
-    Rect::new(980.0, 312.0, 240.0, 16.0),
-    Rect::new(1340.0, 312.0, 236.0, 16.0),
+    // Meeting A <-> Meeting B full horizontal divider wall (no center gap; solid backing for whiteboard)
+    Rect::new(980.0, 312.0, 200.0, 16.0),
+    Rect::new(1180.0, 312.0, 200.0, 16.0),
+    Rect::new(1380.0, 312.0, 196.0, 16.0),
 ];
 
 /// Exact solid FURNITURE_ITEMS rectangles copied from `frontend/src/game/officeMap.ts`.
 pub const SOLID_FURNITURE: &[Rect] = &[
     // Reception
-    Rect::new(108.0, 676.0, 184.0, 52.0), // rec-desk
-    Rect::new(376.0, 672.0, 48.0, 48.0),  // rec-kiosk
+    Rect::new(344.0, 944.0, 152.0, 48.0), // rec-desk
+    Rect::new(392.0, 660.0, 48.0, 48.0),  // rec-kiosk
     Rect::new(48.0, 790.0, 48.0, 132.0),  // rec-sofa
     Rect::new(112.0, 826.0, 36.0, 60.0),  // rec-table
     Rect::new(44.0, 644.0, 34.0, 34.0),   // rec-plant-1
-    Rect::new(458.0, 956.0, 34.0, 34.0),  // rec-plant-2
+    Rect::new(46.0, 956.0, 34.0, 34.0),   // rec-plant-2
     // Work Zone
     Rect::new(136.0, 36.0, 176.0, 36.0),  // wz-shelf-1
     Rect::new(544.0, 36.0, 176.0, 36.0),  // wz-shelf-2
@@ -77,12 +78,12 @@ pub const SOLID_FURNITURE: &[Rect] = &[
     Rect::new(46.0, 552.0, 34.0, 34.0),   // wz-plant-2
     Rect::new(912.0, 552.0, 34.0, 34.0),  // wz-plant-3
     // Meeting A
-    Rect::new(1200.0, 28.0, 180.0, 18.0),  // ma-board
+    Rect::new(1200.0, 24.0, 180.0, 16.0),  // ma-board
     Rect::new(1200.0, 128.0, 204.0, 84.0), // ma-table
     Rect::new(1522.0, 44.0, 34.0, 34.0),   // ma-plant-1
     Rect::new(1522.0, 266.0, 34.0, 34.0),  // ma-plant-2
     // Meeting B
-    Rect::new(1200.0, 332.0, 160.0, 18.0), // mb-board
+    Rect::new(1200.0, 328.0, 160.0, 16.0), // mb-board
     Rect::new(1210.0, 434.0, 156.0, 88.0), // mb-table
     Rect::new(1476.0, 396.0, 52.0, 144.0), // mb-sofa
     Rect::new(1522.0, 568.0, 34.0, 34.0),  // mb-plant
@@ -520,6 +521,16 @@ mod tests {
         ];
         let rec_cell = OfficeNavGrid::world_to_cell(240.0, 840.0);
         assert!(grid.is_walkable(rec_cell.0, rec_cell.1));
+
+        // Verify north corridor from reception (240, 840) to work_zone (240, 560) is completely open
+        for y in (560..=840).step_by(16) {
+            assert!(
+                !collides_at(240.0, y as f64, PLAYER_RADIUS),
+                "reception->work_zone north corridor at y={y} must be clear"
+            );
+        }
+        // Verify Meeting A <-> B horizontal divider wall is solid at y=320 across x=980..1576
+        assert!(collides_at(1280.0, 320.0, PLAYER_RADIUS));
 
         for (zone_name, (wx, wy)) in zone_spawns {
             let cell = OfficeNavGrid::world_to_cell(wx, wy);

@@ -23,12 +23,28 @@ export type ZoneId =
 
 export type EmoteId = "wave" | "coffee" | "check" | "idea" | "clap";
 
+export type WorkType =
+  | "dev"
+  | "design"
+  | "meeting"
+  | "ops"
+  | "support"
+  | "admin"
+  | "general";
+
 export type AvatarAccessory =
   | "none"
   | "glasses"
   | "headphones"
   | "cap"
-  | "coffee";
+  | "coffee"
+  | "crown"
+  | "cat_ears"
+  | "vr_headset"
+  | "wizard_hat"
+  | "halo"
+  | "sunglasses"
+  | "backpack";
 
 export type InteractableKind =
   | "desk"
@@ -71,6 +87,7 @@ export interface User {
   display_name: string;
   role: string;
   department: string;
+  work_type?: string;
   avatar_color: string;
   avatar_accessory: string;
 }
@@ -80,6 +97,7 @@ export interface AttendanceEvent {
   user_id: string;
   display_name?: string;
   event_type: AttendanceEventType;
+  work_type?: string;
   work_date: string;
   occurred_at: string;
   note: string | null;
@@ -89,6 +107,7 @@ export interface DailySummary {
   user_id: string;
   display_name: string;
   department: string;
+  work_type?: string;
   work_date: string;
   clock_in_at: string | null;
   lunch_start_at: string | null;
@@ -107,6 +126,7 @@ export interface PlayerPresence {
   username: string;
   display_name: string;
   department: string;
+  work_type?: string;
   avatar_color: string;
   avatar_accessory: string;
   x: number;
@@ -141,6 +161,7 @@ export type ClientWsMessage =
   | {
       type: "set_status";
       work_status: WorkStatus;
+      work_type?: string;
     }
   | {
       type: "chat";
@@ -227,6 +248,7 @@ export interface RtcTokenResponse {
 export interface RoomSummary {
   code: string;
   name: string;
+  work_type?: string;
   has_passcode: boolean;
   is_public: boolean;
   online_count: number;

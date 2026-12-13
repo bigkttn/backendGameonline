@@ -115,6 +115,7 @@ fn unit_attendance_minute_math_and_transitions() {
         department: "Engineering".to_string(),
         avatar_color: "#6366F1".to_string(),
         avatar_accessory: "none".to_string(),
+        work_type: "dev".to_string(),
     };
 
     let empty: Vec<AttendanceEvent> = vec![];
@@ -132,6 +133,7 @@ fn unit_attendance_minute_math_and_transitions() {
             work_date: "2026-12-12".to_string(),
             occurred_at: "2026-12-12T02:00:00Z".to_string(), // 09:00 BKK
             note: None,
+            work_type: "dev".to_string(),
         },
         AttendanceEvent {
             id: 2,
@@ -141,6 +143,7 @@ fn unit_attendance_minute_math_and_transitions() {
             work_date: "2026-12-12".to_string(),
             occurred_at: "2026-12-12T05:00:00Z".to_string(), // 12:00 BKK
             note: None,
+            work_type: "dev".to_string(),
         },
         AttendanceEvent {
             id: 3,
@@ -150,6 +153,7 @@ fn unit_attendance_minute_math_and_transitions() {
             work_date: "2026-12-12".to_string(),
             occurred_at: "2026-12-12T06:00:00Z".to_string(), // 13:00 BKK
             note: None,
+            work_type: "dev".to_string(),
         },
         AttendanceEvent {
             id: 4,
@@ -159,6 +163,7 @@ fn unit_attendance_minute_math_and_transitions() {
             work_date: "2026-12-12".to_string(),
             occurred_at: "2026-12-12T11:00:00Z".to_string(), // 18:00 BKK
             note: None,
+            work_type: "dev".to_string(),
         },
     ];
 
@@ -924,4 +929,322 @@ async fn integration_rooms_create_passcode_join_and_isolation() {
     let welcome_b2: Value = serde_json::from_str(&first_b2).unwrap();
     assert_eq!(welcome_b2["room_code"], "DEV99");
     assert_eq!(welcome_b2["players"].as_array().unwrap().len(), 2);
+}
+
+
+#[tokio::test]
+async fn integration_late_joiner_receives_and_broadcasts_presence() {
+    let state = setup_state(false).await;
+    let app = build_app(state);
+
+    let (token_a, user_a) = register_user(&app, "late_a", "Late A", "Engineering").await;
+    let (token_b, user_b) = register_user(&app, "late_b", "Late B", "Design").await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr: SocketAddr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    // 1. MAIN room: Player A connects first -> receives Welcome (only A)
+    let (mut ws_a, _) =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token_a}&room=MAIN"))
+            .await
+            .unwrap();
+    let welcome_a: Value =
+        serde_json::from_str(&ws_a.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+    assert_eq!(welcome_a["type"], "welcome");
+    assert_eq!(welcome_a["players"].as_array().unwrap().len(), 1);
+    assert_eq!(welcome_a["players"][0]["user_id"], user_a["id"]);
+
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    // Player B joins MAIN 150ms later -> Player A immediately receives player_joined(B) + player_moved(B)
+    let (mut ws_b, _) =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token_b}&room=main"))
+            .await
+            .unwrap();
+    let welcome_b: Value =
+        serde_json::from_str(&ws_b.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+    assert_eq!(welcome_b["type"], "welcome");
+    assert_eq!(welcome_b["players"].as_array().unwrap().len(), 2);
+
+    let joined_on_a: Value = serde_json::from_str(
+        &tokio::time::timeout(std::time::Duration::from_secs(2), ws_a.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(joined_on_a["type"], "player_joined");
+    assert_eq!(joined_on_a["player"]["user_id"], user_b["id"]);
+
+    ws_b.send(WsMessage::Text(
+        json!({
+            "type": "move",
+            "x": 310.0,
+            "y": 790.0,
+            "dir": "up",
+            "moving": true,
+            "zone": "reception"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+
+    let moved_on_a: Value = serde_json::from_str(
+        &tokio::time::timeout(std::time::Duration::from_secs(2), ws_a.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(moved_on_a["type"], "player_moved");
+    assert_eq!(moved_on_a["user_id"], user_b["id"]);
+    assert_eq!(moved_on_a["x"], 310.0);
+
+    // 2. Custom room: Create CUSTOM1, A joins first, B joins 150ms later
+    let (create_st, create_body) = reqwest_like_post_json(
+        addr,
+        "/api/rooms",
+        &token_a,
+        r#"{"name":"Design Sprint","code":"CUSTOM1","work_type":"design"}"#,
+    )
+    .await;
+    assert_eq!(create_st, 201);
+    assert_eq!(create_body["room"]["work_type"], "design");
+
+    drop(ws_a);
+    drop(ws_b);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let (mut ws_a2, _) =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token_a}&room=CUSTOM1"))
+            .await
+            .unwrap();
+    let w_a2: Value =
+        serde_json::from_str(&ws_a2.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+    assert_eq!(w_a2["room_code"], "CUSTOM1");
+    assert_eq!(w_a2["players"].as_array().unwrap().len(), 1);
+
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    let (mut ws_b2, _) =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token_b}&room=CUSTOM1"))
+            .await
+            .unwrap();
+    let w_b2: Value =
+        serde_json::from_str(&ws_b2.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+    assert_eq!(w_b2["players"].as_array().unwrap().len(), 2);
+
+    let joined_custom: Value = serde_json::from_str(
+        &tokio::time::timeout(std::time::Duration::from_secs(2), ws_a2.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(joined_custom["type"], "player_joined");
+    assert_eq!(joined_custom["player"]["user_id"], user_b["id"]);
+
+    ws_b2
+        .send(WsMessage::Text(
+            json!({
+                "type": "move",
+                "x": 450.0,
+                "y": 320.0,
+                "dir": "right",
+                "moving": false,
+                "zone": "work_zone"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let moved_custom: Value = serde_json::from_str(
+        &tokio::time::timeout(std::time::Duration::from_secs(2), ws_a2.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(moved_custom["type"], "player_moved");
+    assert_eq!(moved_custom["user_id"], user_b["id"]);
+    assert_eq!(moved_custom["x"], 450.0);
+}
+
+#[tokio::test]
+async fn integration_work_type_across_auth_rooms_attendance_and_ws() {
+    let state = setup_state(false).await;
+    let app = build_app(state);
+
+    // Register with work_type and new accessory ("crown")
+    let (reg_st, reg_body) = json_response(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/api/auth/register")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "username": "wt_user",
+                    "display_name": "WT User",
+                    "password": "password123",
+                    "department": "Design",
+                    "avatar_color": "#EC4899",
+                    "avatar_accessory": "crown",
+                    "work_type": "design"
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reg_st, StatusCode::CREATED);
+    assert_eq!(reg_body["user"]["work_type"], "design");
+    assert_eq!(reg_body["user"]["avatar_accessory"], "crown");
+    let token = reg_body["token"].as_str().unwrap().to_string();
+
+    // Update avatar + unknown work_type normalizes to "general", then set to "dev"
+    let (patch_st, patch_body) = json_response(
+        &app,
+        Request::builder()
+            .method("PATCH")
+            .uri("/api/auth/avatar")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "avatar_accessory": "vr_headset",
+                    "work_type": "unknown_value"
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(patch_st, StatusCode::OK);
+    assert_eq!(patch_body["user"]["work_type"], "general");
+    assert_eq!(patch_body["user"]["avatar_accessory"], "vr_headset");
+
+    // Create room with work_type = "ops"
+    let (room_st, room_body) = json_response(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/api/rooms")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "name": "Ops War Room",
+                    "code": "OPS01",
+                    "work_type": "ops"
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(room_st, StatusCode::CREATED);
+    assert_eq!(room_body["room"]["work_type"], "ops");
+
+    // Attendance event with work_type = "support"
+    let (att_st, att_body) = json_response(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/api/attendance/event")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "event_type": "clock_in",
+                    "work_type": "support"
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(att_st, StatusCode::OK);
+    assert_eq!(att_body["event"]["work_type"], "support");
+    assert_eq!(att_body["attendance_today"]["work_type"], "support");
+
+    // CSV export includes work_type header & value
+    let csv_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/attendance/export.csv?scope=me")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let csv_bytes = csv_res.into_body().collect().await.unwrap().to_bytes();
+    let csv_text = std::str::from_utf8(&csv_bytes).unwrap();
+    assert!(csv_text.contains("work_type"));
+    assert!(csv_text.contains(",support,"));
+
+    // WS set_status updates work_type & persists to DB
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr: SocketAddr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}&room=MAIN"))
+            .await
+            .unwrap();
+    let welcome: Value =
+        serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+    assert_eq!(welcome["players"][0]["work_type"], "support");
+
+    ws.send(WsMessage::Text(
+        json!({
+            "type": "set_status",
+            "work_status": "meeting",
+            "work_type": "meeting"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+
+    let updated: Value = serde_json::from_str(
+        &tokio::time::timeout(std::time::Duration::from_secs(2), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(updated["type"], "player_updated");
+    assert_eq!(updated["player"]["work_status"], "meeting");
+    assert_eq!(updated["player"]["work_type"], "meeting");
+
+    let me_after = reqwest_like_me(addr, &token).await;
+    assert_eq!(me_after["user"]["work_type"], "meeting");
 }

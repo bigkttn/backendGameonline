@@ -131,6 +131,7 @@ export const api = {
     display_name: string;
     password: string;
     department?: string;
+    work_type?: string;
     avatar_color?: string;
     avatar_accessory?: string;
   }): Promise<AuthResponse> {
@@ -167,6 +168,7 @@ export const api = {
     avatar_color?: string;
     avatar_accessory?: string;
     department?: string;
+    work_type?: string;
   }): Promise<{ user: User }> {
     return request<{ user: User }>("/api/auth/avatar", {
       method: "PATCH",
@@ -176,11 +178,12 @@ export const api = {
 
   async postAttendanceEvent(
     event_type: AttendanceEventType,
-    note?: string
+    note?: string,
+    work_type?: string
   ): Promise<AttendanceEventResponse> {
     return request<AttendanceEventResponse>("/api/attendance/event", {
       method: "POST",
-      body: JSON.stringify({ event_type, note }),
+      body: JSON.stringify({ event_type, note, work_type }),
     });
   },
 
@@ -285,6 +288,7 @@ export const api = {
     code?: string;
     passcode?: string;
     is_public?: boolean;
+    work_type?: string;
   }): Promise<RoomJoinResponse> {
     return request<RoomJoinResponse>("/api/rooms", {
       method: "POST",

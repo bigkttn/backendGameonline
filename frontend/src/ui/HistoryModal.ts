@@ -6,6 +6,7 @@ import type {
 } from "../types/protocol";
 import { attachFocusTrap } from "./focusTrap";
 import { Icons, makeIcon } from "./icons";
+import { getWorkTypeMeta } from "./workTypeMeta";
 
 function todayBangkokIso(): string {
   const now = new Date();
@@ -326,6 +327,7 @@ export class HistoryModal {
     const cols = [
       "วันที่",
       "พนักงาน",
+      "ประเภทงาน",
       "เข้าเช้า",
       "พักเที่ยง",
       "เข้าบ่าย",
@@ -350,6 +352,7 @@ export class HistoryModal {
       const cells = [
         row.work_date,
         `${row.display_name} (${row.department})`,
+        getWorkTypeMeta(row.work_type).shortLabel,
         formatTimeBkk(row.clock_in_at),
         formatTimeBkk(row.lunch_start_at),
         formatTimeBkk(row.lunch_end_at),
@@ -360,7 +363,7 @@ export class HistoryModal {
       cells.forEach((val, idx) => {
         const td = document.createElement("td");
         td.className =
-          idx === 6
+          idx === 7
             ? "px-3.5 py-2.5 font-semibold text-emerald-300 whitespace-nowrap tabular-nums"
             : "px-3.5 py-2.5 text-slate-200 whitespace-nowrap tabular-nums";
         td.textContent = val;
@@ -392,7 +395,7 @@ export class HistoryModal {
     const thead = document.createElement("thead");
     thead.className = "bg-slate-900/90 text-slate-300 border-b border-slate-800";
     const headRow = document.createElement("tr");
-    for (const c of ["วันที่", "เวลา", "พนักงาน", "กิจกรรม", "หมายเหตุ"]) {
+    for (const c of ["วันที่", "เวลา", "พนักงาน", "กิจกรรม", "ประเภทงาน", "หมายเหตุ"]) {
       const th = document.createElement("th");
       th.className = "px-3.5 py-3 font-semibold whitespace-nowrap";
       th.textContent = c;
@@ -411,6 +414,7 @@ export class HistoryModal {
         formatTimeBkk(ev.occurred_at),
         ev.display_name || ev.user_id,
         EVENT_LABELS[ev.event_type] ?? ev.event_type,
+        getWorkTypeMeta(ev.work_type).shortLabel,
         ev.note || "-",
       ];
       for (const v of vals) {

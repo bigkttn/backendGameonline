@@ -8,6 +8,7 @@ import {
   WALL_SEGMENTS,
   type FurnitureItem,
 } from "../game/officeMap";
+import { loadGltfClone } from "./gltfCache";
 
 export const WORLD_SCALE = 1 / TILE_SIZE; // 32px = 1 meter
 export const WORLD_WIDTH = MAP_WIDTH * WORLD_SCALE; // 50m
@@ -167,49 +168,6 @@ function makeWhiteboardTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
-}
-
-function makeZoneSignSprite(label: string, accentHex: number): THREE.Sprite {
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 112;
-  const ctx = canvas.getContext("2d")!;
-
-  const accent = `#${accentHex.toString(16).padStart(6, "0")}`;
-
-  // Pill background
-  ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
-  ctx.beginPath();
-  ctx.roundRect(16, 16, 480, 80, 40);
-  ctx.fill();
-
-  ctx.strokeStyle = accent;
-  ctx.lineWidth = 4;
-  ctx.stroke();
-
-  // Accent dot
-  ctx.fillStyle = accent;
-  ctx.beginPath();
-  ctx.arc(60, 56, 13, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = '700 32px "Noto Sans Thai", "Outfit", sans-serif';
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText(label, 90, 57);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = new THREE.SpriteMaterial({
-    map: tex,
-    transparent: true,
-    depthTest: true,
-    depthWrite: false,
-  });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(4.4, 0.96, 1);
-  return sprite;
 }
 
 export function buildOfficeScene3D(): OfficeScene3DHandle {
@@ -422,17 +380,6 @@ export function buildOfficeScene3D(): OfficeScene3DHandle {
       rug.receiveShadow = true;
       root.add(rug);
     }
-
-    // Floating 3D zone signpost
-    const sign = makeZoneSignSprite(zone.shortLabel, zone.accentColor);
-    trackTex(sign.material.map!);
-    trackMat(sign.material);
-    sign.position.set(
-      (zone.bounds.x + Math.min(zone.bounds.width * 0.28, 170)) * WORLD_SCALE,
-      2.65,
-      (zone.bounds.y + 42) * WORLD_SCALE
-    );
-    root.add(sign);
   }
 
   // Welcome mat in Reception
@@ -503,7 +450,7 @@ export function buildOfficeScene3D(): OfficeScene3DHandle {
       root.add(postA, postB);
     } else {
       // Keep south perimeter wall low (cutaway diorama style) so camera is never blocked
-      const h = isSouthOuter ? 0.68 : isOuter ? 2.55 : 1.75;
+      const h = isSouthOuter ? 0.68 : isOuter ? 2.55 : 2.15;
       const body = new THREE.Mesh(
         trackGeo(new THREE.BoxGeometry(w, h, d)),
         isOuter ? outerWallMat : innerWallMat
@@ -620,6 +567,9 @@ export function buildOfficeScene3D(): OfficeScene3DHandle {
       }
 
       case "reception_desk": {
+        if (item.facing === "up") {
+          group.rotation.y = Math.PI;
+        }
         const body = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, 0.96, d)), deskTopMat);
         body.position.y = 0.48;
         body.castShadow = true;
@@ -692,14 +642,14 @@ export function buildOfficeScene3D(): OfficeScene3DHandle {
       }
 
       case "whiteboard": {
-        const frame = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, 1.55, 0.12)), monitorBezelMat);
-        frame.position.set(0, 1.45, 0);
+        const frame = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, 1.48, 0.12)), monitorBezelMat);
+        frame.position.set(0, 1.32, -d / 2 + 0.06);
         frame.castShadow = true;
         const surface = new THREE.Mesh(
-          trackGeo(new THREE.PlaneGeometry(w - 0.18, 1.38)),
+          trackGeo(new THREE.PlaneGeometry(w - 0.18, 1.32)),
           trackMat(new THREE.MeshStandardMaterial({ map: wbTex, roughness: 0.35 }))
         );
-        surface.position.set(0, 1.45, 0.068);
+        surface.position.set(0, 1.32, -d / 2 + 0.125);
         group.add(frame, surface);
         break;
       }
@@ -744,6 +694,15 @@ export function buildOfficeScene3D(): OfficeScene3DHandle {
           );
           mug.position.set(0.5 + i * 0.28, 1.13, 0.15);
           group.add(mug);
+        }
+
+        // 3 matching bar stools in front of coffee bar
+        const barStoolGeo = trackGeo(new THREE.CylinderGeometry(0.24, 0.22, 0.54, 12));
+        for (const sx of [-w * 0.3, 0, w * 0.3]) {
+          const stool = new THREE.Mesh(barStoolGeo, darkWoodMat);
+          stool.position.set(sx, 0.27, d / 2 + 0.56);
+          stool.castShadow = true;
+          group.add(stool);
         }
         break;
       }
@@ -914,10 +873,53 @@ export function buildOfficeScene3D(): OfficeScene3DHandle {
     buildFurniture(item);
   }
 
+  // 5. Load & place Blender .glb decorative props asynchronously (non-blocking)
+  let disposed = false;
+  const placeProp = (
+    url: string,
+    x: number,
+    y: number,
+    z: number,
+    rotY = 0,
+    scale = 1
+  ): void => {
+    void loadGltfClone(url).then((prop) => {
+      if (disposed || !prop) return;
+      prop.position.set(x, y, z);
+      prop.rotation.y = rotY;
+      prop.scale.setScalar(scale);
+      root.add(prop);
+    });
+  };
+
+  // Potted monstera plants in reception & work zone corners (clear of doorways)
+  placeProp("/models/props/potted_monstera.glb", mapToWorldX(476), 0, mapToWorldZ(664), 0.3, 1);
+  placeProp("/models/props/potted_monstera.glb", mapToWorldX(864), 0, mapToWorldZ(556), -0.6, 1);
+
+  // Desk lamps on reception counter & engineering/design desks
+  placeProp("/models/props/desk_lamp.glb", mapToWorldX(368), 1.03, mapToWorldZ(968), Math.PI - 0.3, 1);
+  placeProp("/models/props/desk_lamp.glb", mapToWorldX(138), 0.81, mapToWorldZ(176), 0.6, 1);
+  placeProp("/models/props/desk_lamp.glb", mapToWorldX(546), 0.81, mapToWorldZ(176), 0.5, 1);
+
+  // Golden trophy on reception counter
+  placeProp("/models/props/trophy.glb", mapToWorldX(472), 1.03, mapToWorldZ(968), Math.PI, 1);
+
+  // Espresso machine on lounge coffee bar counter
+  placeProp("/models/props/espresso_machine.glb", mapToWorldX(1484), 1.05, mapToWorldZ(704), 0, 1);
+
+  // Bookshelf globe & stacked books on top of work-zone bookshelves
+  placeProp("/models/props/bookshelf_decor.glb", mapToWorldX(224), 1.85, mapToWorldZ(54), 0.2, 1);
+  placeProp("/models/props/bookshelf_decor.glb", mapToWorldX(632), 1.85, mapToWorldZ(54), -0.3, 1);
+
+  // Sittable lounge beanbags (matching INTERACTIVE_SPOTS lg-beanbag-1 & lg-beanbag-2)
+  placeProp("/models/props/beanbag.glb", mapToWorldX(930), 0, mapToWorldZ(932), Math.PI, 1);
+  placeProp("/models/props/beanbag.glb", mapToWorldX(1188), 0, mapToWorldZ(782), -Math.PI / 2, 1);
+
   return {
     root,
     floorMesh,
     dispose() {
+      disposed = true;
       for (const g of disposableGeos) g.dispose();
       for (const m of disposableMats) m.dispose();
       for (const t of disposableTex) t.dispose();

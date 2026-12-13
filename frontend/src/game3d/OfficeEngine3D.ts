@@ -7,11 +7,15 @@ import {
   moveWithCollision,
   type Point,
 } from "../game/officeMap";
-import { findNearestInteractable, findOfficePath } from "../game/pathfinding";
+import {
+  findInteractableAtPoint,
+  findNearestInteractable,
+  findOfficePath,
+  type OfficeInteractableSpot,
+} from "../game/pathfinding";
 import type {
   Direction,
   IOfficeEngine,
-  InteractableSpot,
   OfficeCallbacks,
   PlayerPresence,
 } from "../types/protocol";
@@ -76,6 +80,13 @@ export class OfficeEngine3D implements IOfficeEngine {
   private callbacks: OfficeCallbacks | null = null;
   private selfId = "";
   private players = new Map<string, TrackedPlayer3D>();
+  private pendingSetPlayers: PlayerPresence[] | null = null;
+  private pendingUpserts = new Map<string, PlayerPresence>();
+  private pendingRemovals = new Set<string>();
+  private pendingPositions = new Map<
+    string,
+    { x: number; y: number; dir: Direction; moving: boolean; zone: string }
+  >();
   private currentZoneId = "reception";
   private lastNearbyKey = "";
 
@@ -88,7 +99,9 @@ export class OfficeEngine3D implements IOfficeEngine {
   private pathStalledTime = 0;
   private virtualVx = 0;
   private virtualVy = 0;
-  private activeInteractable: InteractableSpot | null = null;
+  private activeInteractable: OfficeInteractableSpot | null = null;
+  private pendingInteractSpot: OfficeInteractableSpot | null = null;
+  private sittingSpot: OfficeInteractableSpot | null = null;
   private isSitting = false;
   private footstepTimer = 0;
   private moveSendTimer = 0;
@@ -140,6 +153,14 @@ export class OfficeEngine3D implements IOfficeEngine {
     renderer.domElement.style.display = "block";
     renderer.domElement.style.width = "100%";
     renderer.domElement.style.height = "100%";
+    renderer.domElement.style.touchAction = "none";
+    renderer.domElement.style.userSelect = "none";
+    const domStyle = renderer.domElement.style as CSSStyleDeclaration & {
+      webkitUserSelect?: string;
+      webkitTouchCallout?: string;
+    };
+    domStyle.webkitUserSelect = "none";
+    domStyle.webkitTouchCallout = "none";
     container.replaceChildren(renderer.domElement);
     this.renderer = renderer;
 
@@ -209,6 +230,27 @@ export class OfficeEngine3D implements IOfficeEngine {
     this.updateKeyLightFollow();
     this.updateInteractable(selfPlayer.x, selfPlayer.y);
 
+    // Flush any updates queued prior to init completion
+    if (this.pendingSetPlayers) {
+      const queued = this.pendingSetPlayers;
+      this.pendingSetPlayers = null;
+      this.setPlayers(queued);
+    }
+    if (this.pendingUpserts.size > 0) {
+      for (const p of this.pendingUpserts.values()) {
+        if (!this.pendingRemovals.has(p.user_id)) {
+          this.upsertPlayer(p);
+        }
+      }
+      this.pendingUpserts.clear();
+    }
+    if (this.pendingRemovals.size > 0) {
+      for (const uid of this.pendingRemovals) {
+        this.removePlayer(uid);
+      }
+      this.pendingRemovals.clear();
+    }
+
     // 7. Expose verification & debugging globals (Three.js + existing officeApp contract)
     Object.assign(window, {
       renderer,
@@ -240,6 +282,13 @@ export class OfficeEngine3D implements IOfficeEngine {
   }
 
   public setPlayers(players: PlayerPresence[]): void {
+    if (this.destroyed) return;
+    if (!this.scene) {
+      this.pendingSetPlayers = players;
+      this.pendingUpserts.clear();
+      this.pendingRemovals.clear();
+      return;
+    }
     const incomingIds = new Set<string>();
     for (const p of players) {
       incomingIds.add(p.user_id);
@@ -254,42 +303,80 @@ export class OfficeEngine3D implements IOfficeEngine {
   }
 
   public upsertPlayer(player: PlayerPresence): void {
-    if (!this.scene) return;
-    const isSelf = player.user_id === this.selfId;
-    const existing = this.players.get(player.user_id);
+    if (this.destroyed) return;
+    if (!this.scene) {
+      this.pendingRemovals.delete(player.user_id);
+      this.pendingUpserts.set(player.user_id, player);
+      return;
+    }
+
+    const safeX = Number.isFinite(player.x) ? player.x : 240;
+    const safeY = Number.isFinite(player.y) ? player.y : 840;
+    const safePlayer: PlayerPresence = { ...player, x: safeX, y: safeY };
+
+    const isSelf = safePlayer.user_id === this.selfId;
+    const existing = this.players.get(safePlayer.user_id);
 
     if (existing) {
-      existing.data = { ...player };
-      existing.avatar.updateAppearance(player);
+      if (existing.avatar.root.parent !== this.scene) {
+        this.scene.add(existing.avatar.root);
+      }
+      existing.avatar.root.visible = true;
+      existing.data = isSelf
+        ? {
+            ...safePlayer,
+            x: existing.renderX,
+            y: existing.renderY,
+            dir: existing.dir,
+            moving: existing.moving,
+            zone: existing.zone,
+          }
+        : { ...safePlayer };
+      existing.avatar.updateAppearance(existing.data);
       if (!isSelf) {
-        existing.targetX = player.x;
-        existing.targetY = player.y;
-        existing.dir = player.dir;
-        existing.moving = player.moving;
-        existing.zone = player.zone;
-        existing.facingYaw = directionToYaw(player.dir);
+        existing.targetX = safeX;
+        existing.targetY = safeY;
+        existing.dir = safePlayer.dir;
+        existing.moving = safePlayer.moving;
+        existing.zone = safePlayer.zone;
+        existing.facingYaw = directionToYaw(safePlayer.dir);
+        if (Math.hypot(safeX - existing.renderX, safeY - existing.renderY) > 260) {
+          existing.renderX = safeX;
+          existing.renderY = safeY;
+          existing.avatar.root.position.set(mapToWorldX(safeX), 0, mapToWorldZ(safeY));
+        }
       }
       return;
     }
 
-    const avatar = new Avatar3D(player, isSelf);
-    avatar.root.position.set(mapToWorldX(player.x), 0, mapToWorldZ(player.y));
-    const initYaw = directionToYaw(player.dir);
+    const pendingPos = this.pendingPositions.get(safePlayer.user_id);
+    this.pendingPositions.delete(safePlayer.user_id);
+    const startX = pendingPos ? pendingPos.x : safeX;
+    const startY = pendingPos ? pendingPos.y : safeY;
+    const startDir = pendingPos ? pendingPos.dir : safePlayer.dir;
+    const startMoving = isSelf ? false : pendingPos ? pendingPos.moving : safePlayer.moving;
+    const startZone = pendingPos ? pendingPos.zone : safePlayer.zone;
+
+    const avatar = new Avatar3D(safePlayer, isSelf);
+    avatar.root.position.set(mapToWorldX(startX), 0, mapToWorldZ(startY));
+    avatar.root.visible = true;
+    const initYaw = directionToYaw(startDir);
     avatar.bodyPivot.rotation.y = initYaw;
     this.scene.add(avatar.root);
 
-    this.players.set(player.user_id, {
-      data: { ...player },
+    this.players.set(safePlayer.user_id, {
+      data: { ...safePlayer, x: startX, y: startY, dir: startDir, moving: startMoving, zone: startZone },
       avatar,
-      renderX: player.x,
-      renderY: player.y,
-      targetX: player.x,
-      targetY: player.y,
+      renderX: startX,
+      renderY: startY,
+      targetX: startX,
+      targetY: startY,
       facingYaw: initYaw,
-      dir: player.dir,
-      moving: player.moving,
-      zone: player.zone,
+      dir: startDir,
+      moving: startMoving,
+      zone: startZone,
     });
+    this.updateProximity();
   }
 
   public updatePlayerPosition(
@@ -302,7 +389,10 @@ export class OfficeEngine3D implements IOfficeEngine {
   ): void {
     if (userId === this.selfId) return;
     const tracked = this.players.get(userId);
-    if (!tracked) return;
+    if (!tracked) {
+      this.pendingPositions.set(userId, { x, y, dir, moving, zone });
+      return;
+    }
 
     const dx = x - tracked.targetX;
     const dy = y - tracked.targetY;
@@ -324,11 +414,19 @@ export class OfficeEngine3D implements IOfficeEngine {
   }
 
   public removePlayer(userId: string): void {
+    if (userId === this.selfId) return;
+    if (!this.scene) {
+      this.pendingUpserts.delete(userId);
+      this.pendingPositions.delete(userId);
+      this.pendingRemovals.add(userId);
+      return;
+    }
     const tracked = this.players.get(userId);
     if (!tracked) return;
-    this.scene?.remove(tracked.avatar.root);
+    this.scene.remove(tracked.avatar.root);
     tracked.avatar.dispose();
     this.players.delete(userId);
+    this.pendingPositions.delete(userId);
     this.updateProximity();
   }
 
@@ -372,8 +470,9 @@ export class OfficeEngine3D implements IOfficeEngine {
     this.pathQueue = [];
     this.juice?.hideDestination();
     this.overrideFocusTarget = null;
-    if (this.isSitting) {
+    if (this.isSitting || this.sittingSpot) {
       this.isSitting = false;
+      this.sittingSpot = null;
       self.avatar.setSitting(false);
     }
 
@@ -436,6 +535,7 @@ export class OfficeEngine3D implements IOfficeEngine {
       this.virtualVy = vy;
     }
     if (Math.hypot(this.virtualVx, this.virtualVy) > 0.05) {
+      this.pendingInteractSpot = null;
       this.pathQueue = [];
       this.juice?.hideDestination();
     }
@@ -443,9 +543,59 @@ export class OfficeEngine3D implements IOfficeEngine {
 
   public triggerInteract(): void {
     const self = this.players.get(this.selfId);
+    if (!self || !this.inputEnabled) return;
+    if (this.sittingSpot && (!this.activeInteractable || this.sittingSpot.id === this.activeInteractable.id)) {
+      this.standUp(self, true);
+      return;
+    }
     const spot = this.activeInteractable;
-    if (!self || !spot || !this.inputEnabled) return;
+    if (!spot) return;
+    this.interactWithSpot(spot);
+  }
 
+  private standUp(self: TrackedPlayer3D, emitMove: boolean): void {
+    if (!this.sittingSpot) return;
+    const spot = this.sittingSpot;
+    this.sittingSpot = null;
+    this.isSitting = false;
+    self.avatar.setSitting(false);
+
+    self.renderX = spot.approachX;
+    self.renderY = spot.approachY;
+    self.targetX = spot.approachX;
+    self.targetY = spot.approachY;
+    self.moving = false;
+    self.data.x = spot.approachX;
+    self.data.y = spot.approachY;
+    self.data.moving = false;
+    self.avatar.root.position.set(mapToWorldX(self.renderX), 0, mapToWorldZ(self.renderY));
+
+    const zone = getZoneAt(self.renderX, self.renderY);
+    self.zone = zone.id;
+    self.data.zone = zone.id;
+    if (this.currentZoneId !== zone.id) {
+      this.currentZoneId = zone.id;
+      this.callbacks?.onZoneChange(zone.id, zone.label);
+    }
+
+    if (emitMove) {
+      self.avatar.triggerSquash(0.16);
+      this.callbacks?.onMove(
+        Math.round(self.renderX),
+        Math.round(self.renderY),
+        self.dir,
+        false,
+        self.zone
+      );
+      this.updateInteractable(self.renderX, self.renderY);
+    }
+  }
+
+  private interactWithSpot(spot: OfficeInteractableSpot): void {
+    const self = this.players.get(this.selfId);
+    if (!self || !this.inputEnabled) return;
+
+    this.pendingInteractSpot = null;
     this.pathQueue = [];
     this.juice?.hideDestination();
     this.overrideFocusTarget = null;
@@ -465,6 +615,7 @@ export class OfficeEngine3D implements IOfficeEngine {
 
     const sitKind = spot.kind === "desk" || spot.kind === "meeting" || spot.kind === "sofa";
     this.isSitting = sitKind;
+    this.sittingSpot = sitKind ? spot : null;
     self.avatar.setSitting(sitKind);
 
     const zone = getZoneAt(self.renderX, self.renderY);
@@ -560,6 +711,7 @@ export class OfficeEngine3D implements IOfficeEngine {
       let vx = 0;
       let vy = 0;
       if (rawRight !== 0 || rawForward !== 0) {
+        this.pendingInteractSpot = null;
         this.pathQueue = [];
         this.juice?.hideDestination();
         this.overrideFocusTarget = null;
@@ -574,6 +726,7 @@ export class OfficeEngine3D implements IOfficeEngine {
         vx = (nr * cosY - nf * sinY) * WALK_SPEED_PX;
         vy = (-nr * sinY - nf * cosY) * WALK_SPEED_PX;
       } else if (this.inputEnabled && Math.hypot(this.virtualVx, this.virtualVy) > 0.05) {
+        this.pendingInteractSpot = null;
         this.pathQueue = [];
         this.juice?.hideDestination();
         this.overrideFocusTarget = null;
@@ -599,6 +752,19 @@ export class OfficeEngine3D implements IOfficeEngine {
         }
         if (this.pathQueue.length === 0) {
           this.juice?.hideDestination();
+          if (
+            this.pendingInteractSpot &&
+            Math.hypot(
+              this.pendingInteractSpot.approachX - self.renderX,
+              this.pendingInteractSpot.approachY - self.renderY
+            ) <= 56
+          ) {
+            const spot = this.pendingInteractSpot;
+            this.pendingInteractSpot = null;
+            this.interactWithSpot(spot);
+          } else {
+            this.pendingInteractSpot = null;
+          }
         } else {
           if (advanced) {
             this.juice?.showPath(
@@ -630,7 +796,9 @@ export class OfficeEngine3D implements IOfficeEngine {
 
       const moving = Math.hypot(vx, vy) > 1;
       if (moving) {
-        if (this.isSitting) {
+        if (this.sittingSpot) {
+          this.standUp(self, false);
+        } else if (this.isSitting) {
           this.isSitting = false;
           self.avatar.setSitting(false);
         }
@@ -870,13 +1038,47 @@ export class OfficeEngine3D implements IOfficeEngine {
       }
     }
 
-    // 2. Raycast onto office floor for A* click-to-walk
-    const floorHits = this.raycaster.intersectObject(this.officeHandle.floorMesh, false);
-    if (floorHits.length > 0) {
+    // 2. Raycast onto office floor & furniture (click directly on chairs/sofas to walk & sit!)
+    const allHits = this.raycaster.intersectObject(this.officeHandle.root, true);
+    const meshHit = allHits.find((h) => h.object instanceof THREE.Mesh);
+    if (meshHit) {
       const self = this.players.get(this.selfId);
       if (!self) return;
-      const pt = floorHits[0].point;
-      const path = findOfficePath(self.renderX, self.renderY, worldToMapX(pt.x), worldToMapY(pt.z));
+      const pt = meshHit.point;
+      const mapX = worldToMapX(pt.x);
+      const mapY = worldToMapY(pt.z);
+
+      const clickedSpot = findInteractableAtPoint(mapX, mapY, 44);
+      if (clickedSpot) {
+        this.pendingInteractSpot = clickedSpot;
+        const startX = this.sittingSpot ? this.sittingSpot.approachX : self.renderX;
+        const startY = this.sittingSpot ? this.sittingSpot.approachY : self.renderY;
+        if (Math.hypot(clickedSpot.approachX - startX, clickedSpot.approachY - startY) <= 14) {
+          this.interactWithSpot(clickedSpot);
+          return;
+        }
+        const path = findOfficePath(startX, startY, clickedSpot.approachX, clickedSpot.approachY);
+        if (path.length === 0) {
+          this.interactWithSpot(clickedSpot);
+          return;
+        }
+        this.pathQueue = path;
+        this.lastWaypointDist = Infinity;
+        this.pathStalledTime = 0;
+        this.overrideFocusTarget = null;
+        this.juice?.showDestination(mapToWorldX(clickedSpot.approachX), mapToWorldZ(clickedSpot.approachY));
+        this.juice?.showPath(
+          mapToWorldX(startX),
+          mapToWorldZ(startY),
+          path.map((p) => ({ x: mapToWorldX(p.x), z: mapToWorldZ(p.y) }))
+        );
+        return;
+      }
+
+      this.pendingInteractSpot = null;
+      const startX = this.sittingSpot ? this.sittingSpot.approachX : self.renderX;
+      const startY = this.sittingSpot ? this.sittingSpot.approachY : self.renderY;
+      const path = findOfficePath(startX, startY, mapX, mapY);
       if (path.length === 0) return;
       this.pathQueue = path;
       this.lastWaypointDist = Infinity;
@@ -885,15 +1087,15 @@ export class OfficeEngine3D implements IOfficeEngine {
       const dest = path[path.length - 1];
       this.juice?.showDestination(mapToWorldX(dest.x), mapToWorldZ(dest.y));
       this.juice?.showPath(
-        mapToWorldX(self.renderX),
-        mapToWorldZ(self.renderY),
+        mapToWorldX(startX),
+        mapToWorldZ(startY),
         path.map((p) => ({ x: mapToWorldX(p.x), z: mapToWorldZ(p.y) }))
       );
     }
   };
 
   private updateInteractable(x: number, y: number): void {
-    const nearest = findNearestInteractable(x, y, 84);
+    const nearest = findNearestInteractable(x, y, 104);
     const prevId = this.activeInteractable?.id ?? null;
     const nextId = nearest?.id ?? null;
 

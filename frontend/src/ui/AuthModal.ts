@@ -1,33 +1,17 @@
 import { api, ApiError, setStoredToken } from "../services/api";
-import type { AvatarAccessory, User } from "../types/protocol";
+import type { AvatarAccessory, User, WorkType } from "../types/protocol";
+import {
+  buildColorAndAccessoryPicker,
+  mountLiveAvatarPreview,
+  type PreviewController,
+} from "./avatarSelectorUi";
 import { attachFocusTrap } from "./focusTrap";
 import { Icons, makeIcon } from "./icons";
-
-const AVATAR_COLORS = [
-  { id: "#6366F1", label: "Indigo" },
-  { id: "#059669", label: "Emerald" },
-  { id: "#0EA5E9", label: "Sky" },
-  { id: "#F59E0B", label: "Amber" },
-  { id: "#EC4899", label: "Rose" },
-  { id: "#8B5CF6", label: "Violet" },
-];
-
-const ACCESSORIES: { id: AvatarAccessory; label: string }[] = [
-  { id: "none", label: "ไม่มี" },
-  { id: "glasses", label: "แว่นตา" },
-  { id: "headphones", label: "หูฟัง" },
-  { id: "cap", label: "หมวกแก๊ป" },
-  { id: "coffee", label: "แก้วกาแฟ" },
-];
-
-const DEPARTMENTS = [
-  "Engineering",
-  "Design",
-  "Product",
-  "Marketing",
-  "Operations",
-  "General",
-];
+import {
+  AVATAR_COLORS,
+  DEPARTMENTS,
+  WORK_TYPE_OPTIONS,
+} from "./workTypeMeta";
 
 export class AuthModal {
   private root: HTMLElement;
@@ -35,12 +19,14 @@ export class AuthModal {
   private mode: "login" | "register" = "login";
   private selectedColor = AVATAR_COLORS[0].id;
   private selectedAccessory: AvatarAccessory = "headphones";
+  private selectedWorkType: WorkType = "general";
   private showPassword = false;
   private isSubmitting = false;
   private draftUsername = "";
   private draftDisplayName = "";
   private draftDepartment = DEPARTMENTS[0];
   private detachTrap: (() => void) | null = null;
+  private preview: PreviewController | null = null;
 
   constructor(root: HTMLElement, onSuccess: (user: User) => void) {
     this.root = root;
@@ -56,29 +42,38 @@ export class AuthModal {
   }
 
   close(): void {
+    this.destroyPreview();
     this.detachTrap?.();
     this.detachTrap = null;
     this.root.classList.add("hidden");
     this.root.replaceChildren();
   }
 
+  private destroyPreview(): void {
+    this.preview?.destroy();
+    this.preview = null;
+  }
+
   private render(errorMessage = ""): void {
+    this.destroyPreview();
     this.root.replaceChildren();
 
     const backdrop = document.createElement("div");
     backdrop.className =
-      "w-full h-full bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto";
+      "w-full h-full bg-slate-950/85 backdrop-blur-md flex items-start justify-center p-3 sm:p-5 overflow-y-auto ws-scroll";
 
     const card = document.createElement("div");
     card.role = "dialog";
     card.ariaModal = "true";
     card.setAttribute("aria-labelledby", "auth-modal-title");
-    card.className =
-      "ws-panel w-full max-w-md rounded-2xl p-6 text-slate-50 shadow-2xl my-auto";
+    card.className = [
+      "ws-panel w-full rounded-2xl p-5 sm:p-6 text-slate-50 shadow-2xl my-auto",
+      this.mode === "register" ? "max-w-xl" : "max-w-md",
+    ].join(" ");
 
     // Header
     const header = document.createElement("div");
-    header.className = "flex items-center gap-3 mb-5";
+    header.className = "flex items-center gap-3 mb-4";
 
     const badge = document.createElement("div");
     badge.className =
@@ -88,11 +83,12 @@ export class AuthModal {
     const titleWrap = document.createElement("div");
     const title = document.createElement("h1");
     title.id = "auth-modal-title";
-    title.className = "font-display text-xl font-bold tracking-tight text-white";
+    title.className =
+      "font-display text-xl font-bold tracking-tight text-white m-0";
     title.textContent = "WorkSpace Town";
 
     const subtitle = document.createElement("p");
-    subtitle.className = "text-xs text-slate-300";
+    subtitle.className = "text-xs text-slate-300 m-0";
     subtitle.textContent = "ออฟฟิศเสมือนจริง • ลงเวลาทำงาน & สื่อสารทีม";
 
     titleWrap.append(title, subtitle);
@@ -106,7 +102,10 @@ export class AuthModal {
     const loginTab = document.createElement("button");
     loginTab.type = "button";
     loginTab.className = this.tabClass(this.mode === "login");
-    loginTab.append(makeIcon(Icons.LogIn, "w-4 h-4"), document.createTextNode("เข้าสู่ระบบ"));
+    loginTab.append(
+      makeIcon(Icons.LogIn, "w-4 h-4"),
+      document.createTextNode("เข้าสู่ระบบ")
+    );
     loginTab.addEventListener("click", () => {
       this.mode = "login";
       this.render();
@@ -126,7 +125,7 @@ export class AuthModal {
 
     tabs.append(loginTab, registerTab);
 
-    // Error banner (role="alert" + aria-live for screen readers)
+    // Error banner
     const errorBox = document.createElement("div");
     errorBox.role = "alert";
     errorBox.setAttribute("aria-live", "assertive");
@@ -174,9 +173,15 @@ export class AuthModal {
       displayInput.value = this.draftDisplayName;
       displayInput.addEventListener("input", () => {
         this.draftDisplayName = displayInput!.value;
+        this.preview?.update({
+          displayName: this.draftDisplayName.trim() || this.draftUsername,
+        });
       });
 
-      // Department select
+      // Department + Work Type row
+      const metaRow = document.createElement("div");
+      metaRow.className = "grid grid-cols-1 sm:grid-cols-2 gap-3";
+
       const deptGroup = document.createElement("div");
       const deptLabel = document.createElement("label");
       deptLabel.htmlFor = "auth-department";
@@ -198,10 +203,34 @@ export class AuthModal {
         this.draftDepartment = deptSelect!.value;
       });
       deptGroup.append(deptLabel, deptSelect);
-      form.appendChild(deptGroup);
+
+      const wtGroup = document.createElement("div");
+      const wtLabel = document.createElement("label");
+      wtLabel.htmlFor = "auth-work-type";
+      wtLabel.className = "block text-xs font-medium text-slate-200 mb-1";
+      wtLabel.textContent = "ประเภทงานหลัก";
+
+      const wtSelect = document.createElement("select");
+      wtSelect.id = "auth-work-type";
+      wtSelect.className =
+        "w-full h-11 rounded-xl bg-slate-900 border border-slate-700 px-3 text-base sm:text-sm text-slate-100 focus:border-indigo-400";
+      for (const wt of WORK_TYPE_OPTIONS) {
+        const opt = document.createElement("option");
+        opt.value = wt.id;
+        opt.textContent = wt.label;
+        if (wt.id === this.selectedWorkType) opt.selected = true;
+        wtSelect.appendChild(opt);
+      }
+      wtSelect.addEventListener("change", () => {
+        this.selectedWorkType = wtSelect.value as WorkType;
+      });
+      wtGroup.append(wtLabel, wtSelect);
+
+      metaRow.append(deptGroup, wtGroup);
+      form.appendChild(metaRow);
     }
 
-    // Password field with show/hide toggle
+    // Password field
     const pwGroup = document.createElement("div");
     const pwLabel = document.createElement("label");
     pwLabel.htmlFor = "auth-password";
@@ -243,76 +272,37 @@ export class AuthModal {
     pwGroup.append(pwLabel, pwWrap);
     form.appendChild(pwGroup);
 
-    // Avatar customization on register
+    // Live 3D Avatar Preview + Color + 12 Accessories on Register
     if (this.mode === "register") {
       const avatarSection = document.createElement("div");
       avatarSection.className =
-        "rounded-xl bg-slate-900/70 border border-slate-700/80 p-3 space-y-2.5";
+        "rounded-xl bg-slate-900/70 border border-slate-700/80 p-3.5 space-y-3";
 
-      const colorTitle = document.createElement("div");
-      colorTitle.className = "text-xs font-medium text-slate-200";
-      colorTitle.textContent = "สีตัวละคร";
+      const previewBox = document.createElement("div");
+      previewBox.dataset.avatarPreview3d = "true";
+      previewBox.className =
+        "relative w-full h-48 rounded-xl bg-slate-950/90 border border-slate-700/80 overflow-hidden";
 
-      const swatchRow = document.createElement("div");
-      swatchRow.className = "flex flex-wrap items-center gap-1";
-
-      for (const c of AVATAR_COLORS) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.ariaLabel = `เลือกสี ${c.label}`;
-        btn.setAttribute("aria-pressed", String(this.selectedColor === c.id));
-        btn.className =
-          "ws-touch-target rounded-full flex items-center justify-center transition cursor-pointer";
-        const dot = document.createElement("span");
-        dot.style.backgroundColor = c.id;
-        dot.className = [
-          "w-8 h-8 rounded-full border-2 transition pointer-events-none",
-          this.selectedColor === c.id
-            ? "border-white scale-110 ring-2 ring-indigo-400"
-            : "border-slate-700 opacity-85",
-        ].join(" ");
-        btn.appendChild(dot);
-        btn.addEventListener("click", () => {
-          this.selectedColor = c.id;
-          for (const child of Array.from(swatchRow.children)) {
-            const el = child as HTMLButtonElement;
-            const dotEl = el.firstElementChild as HTMLElement | null;
-            const active = el === btn;
-            el.setAttribute("aria-pressed", String(active));
-            if (dotEl) {
-              dotEl.className = [
-                "w-8 h-8 rounded-full border-2 transition pointer-events-none",
-                active
-                  ? "border-white scale-110 ring-2 ring-indigo-400"
-                  : "border-slate-700 opacity-85",
-              ].join(" ");
-            }
-          }
-        });
-        swatchRow.appendChild(btn);
-      }
-
-      const accLabel = document.createElement("label");
-      accLabel.htmlFor = "auth-accessory";
-      accLabel.className = "block text-xs font-medium text-slate-200 pt-1";
-      accLabel.textContent = "ไอเทมประจำตัว";
-
-      const accSelect = document.createElement("select");
-      accSelect.id = "auth-accessory";
-      accSelect.className =
-        "w-full h-11 rounded-xl bg-slate-950 border border-slate-700 px-3 text-base sm:text-sm text-slate-100";
-      for (const acc of ACCESSORIES) {
-        const opt = document.createElement("option");
-        opt.value = acc.id;
-        opt.textContent = acc.label;
-        if (acc.id === this.selectedAccessory) opt.selected = true;
-        accSelect.appendChild(opt);
-      }
-      accSelect.addEventListener("change", () => {
-        this.selectedAccessory = accSelect.value as AvatarAccessory;
+      this.preview = mountLiveAvatarPreview(previewBox, {
+        color: this.selectedColor,
+        accessory: this.selectedAccessory,
+        displayName: this.draftDisplayName.trim() || this.draftUsername,
       });
 
-      avatarSection.append(colorTitle, swatchRow, accLabel, accSelect);
+      const picker = buildColorAndAccessoryPicker({
+        selectedColor: this.selectedColor,
+        selectedAccessory: this.selectedAccessory,
+        onColorChange: (color) => {
+          this.selectedColor = color;
+          this.preview?.update({ color });
+        },
+        onAccessoryChange: (acc) => {
+          this.selectedAccessory = acc;
+          this.preview?.update({ accessory: acc });
+        },
+      });
+
+      avatarSection.append(previewBox, picker);
       form.appendChild(avatarSection);
     }
 
@@ -330,8 +320,8 @@ export class AuthModal {
         this.isSubmitting
           ? "กำลังดำเนินการ..."
           : this.mode === "login"
-            ? "เข้าสู่ออฟฟิศ"
-            : "สร้างบัญชีและเข้าสู่ออฟฟิศ"
+            ? "เข้าสู่ระบบ"
+            : "สร้างบัญชีและเลือกห้อง"
       )
     );
     form.appendChild(submitBtn);
@@ -355,6 +345,7 @@ export class AuthModal {
                 display_name: displayInput?.value.trim() || username,
                 password,
                 department: deptSelect?.value || "General",
+                work_type: this.selectedWorkType,
                 avatar_color: this.selectedColor,
                 avatar_accessory: this.selectedAccessory,
               });

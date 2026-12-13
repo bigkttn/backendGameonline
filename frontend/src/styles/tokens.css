@@ -28,6 +28,37 @@
     padding: 0;
   }
 
+  html,
+  body,
+  #app,
+  #game-stage,
+  #game-stage canvas,
+  button,
+  [role="button"],
+  .ws-panel,
+  #joystick-root,
+  #minimap-root {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #game-stage,
+  #game-stage canvas,
+  #joystick-root {
+    touch-action: none;
+  }
+
+  input,
+  textarea,
+  select,
+  [contenteditable="true"] {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+
   h1,
   h2,
   h3,
@@ -41,6 +72,10 @@
   select,
   textarea {
     font-family: inherit;
+  }
+
+  button,
+  [role="button"] {
     touch-action: manipulation;
   }
 
@@ -71,11 +106,56 @@
 }
 
 .ws-panel {
-  background-color: rgba(17, 24, 39, 0.92);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--color-border);
-  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.55);
+  background: linear-gradient(
+    180deg,
+    rgba(20, 28, 46, 0.86) 0%,
+    rgba(13, 19, 34, 0.90) 100%
+  );
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  box-shadow:
+    0 14px 36px rgba(2, 6, 23, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.ws-hud-pill {
+  background: linear-gradient(
+    180deg,
+    rgba(18, 25, 42, 0.80) 0%,
+    rgba(12, 18, 32, 0.86) 100%
+  );
+  backdrop-filter: blur(16px) saturate(145%);
+  -webkit-backdrop-filter: blur(16px) saturate(145%);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  box-shadow:
+    0 10px 28px rgba(2, 6, 23, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+.ws-popover {
+  background: linear-gradient(
+    180deg,
+    rgba(18, 25, 43, 0.96) 0%,
+    rgba(11, 16, 30, 0.98) 100%
+  );
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  box-shadow:
+    0 20px 48px rgba(2, 6, 23, 0.68),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+@keyframes ws-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .ws-touch-target {

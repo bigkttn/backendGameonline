@@ -2,7 +2,6 @@ import { Application, Container } from 'pixi.js';
 import type {
   Direction,
   IOfficeEngine,
-  InteractableSpot,
   OfficeCallbacks,
   PlayerPresence,
 } from '../types/protocol';
@@ -17,7 +16,12 @@ import {
   PLAYER_RADIUS,
   PROXIMITY_RADIUS,
 } from './officeMap';
-import { findNearestInteractable, findOfficePath } from './pathfinding';
+import {
+  findInteractableAtPoint,
+  findNearestInteractable,
+  findOfficePath,
+  type OfficeInteractableSpot,
+} from './pathfinding';
 
 interface TrackedPlayer {
   data: PlayerPresence;
@@ -52,10 +56,19 @@ export class OfficeEngine implements IOfficeEngine {
   private juice: JuiceManager | null = null;
 
   private players = new Map<string, TrackedPlayer>();
+  private pendingSetPlayers: PlayerPresence[] | null = null;
+  private pendingUpserts = new Map<string, PlayerPresence>();
+  private pendingRemovals = new Set<string>();
+  private pendingPositions = new Map<
+    string,
+    { x: number; y: number; dir: Direction; moving: boolean; zone: string }
+  >();
   private selfId = '';
   private currentZoneId = '';
   private nearbyIds: string[] = [];
-  private activeInteractable: InteractableSpot | null = null;
+  private activeInteractable: OfficeInteractableSpot | null = null;
+  private pendingInteractSpot: OfficeInteractableSpot | null = null;
+  private sittingSpot: OfficeInteractableSpot | null = null;
   private isSitting = false;
 
   private elapsed = 0;
@@ -96,6 +109,14 @@ export class OfficeEngine implements IOfficeEngine {
     app.canvas.style.display = 'block';
     app.canvas.style.width = '100%';
     app.canvas.style.height = '100%';
+    app.canvas.style.touchAction = 'none';
+    app.canvas.style.userSelect = 'none';
+    const canvasStyle = app.canvas.style as CSSStyleDeclaration & {
+      webkitUserSelect?: string;
+      webkitTouchCallout?: string;
+    };
+    canvasStyle.webkitUserSelect = 'none';
+    canvasStyle.webkitTouchCallout = 'none';
     container.appendChild(app.canvas);
 
     // Expose Pixi Application for E2E & smoke verification
@@ -123,8 +144,9 @@ export class OfficeEngine implements IOfficeEngine {
     app.stage.hitArea = app.screen;
     app.stage.on('pointerdown', this.handleStagePointerDown);
 
-    // Canvas wheel zoom
+    // Canvas wheel zoom & iOS long-press menu guard
     app.canvas.addEventListener('wheel', this.handleWheel, { passive: false });
+    app.canvas.addEventListener('contextmenu', this.handleContextMenu);
     this.input.setOnInteract(() => this.triggerInteract());
     this.input.attach();
 
@@ -146,10 +168,38 @@ export class OfficeEngine implements IOfficeEngine {
     this.camera.snapTo(initialX, initialY);
     this.updateInteractable(initialX, initialY);
 
+    // Flush any player updates queued while async app.init() was running
+    if (this.pendingSetPlayers) {
+      const queued = this.pendingSetPlayers;
+      this.pendingSetPlayers = null;
+      this.setPlayers(queued);
+    }
+    if (this.pendingUpserts.size > 0) {
+      for (const p of this.pendingUpserts.values()) {
+        if (!this.pendingRemovals.has(p.user_id)) {
+          this.upsertPlayer(p);
+        }
+      }
+      this.pendingUpserts.clear();
+    }
+    if (this.pendingRemovals.size > 0) {
+      for (const uid of this.pendingRemovals) {
+        this.removePlayer(uid);
+      }
+      this.pendingRemovals.clear();
+    }
+
     app.ticker.add(this.onTick);
   }
 
   public setPlayers(players: PlayerPresence[]): void {
+    if (this.destroyed) return;
+    if (!this.initialized) {
+      this.pendingSetPlayers = players;
+      this.pendingUpserts.clear();
+      this.pendingRemovals.clear();
+      return;
+    }
     const incomingIds = new Set<string>();
     for (const p of players) {
       incomingIds.add(p.user_id);
@@ -164,7 +214,12 @@ export class OfficeEngine implements IOfficeEngine {
   }
 
   public upsertPlayer(player: PlayerPresence): void {
-    if (!this.initialized || this.destroyed) return;
+    if (this.destroyed) return;
+    if (!this.initialized) {
+      this.pendingRemovals.delete(player.user_id);
+      this.pendingUpserts.set(player.user_id, player);
+      return;
+    }
     this.createOrUpdateTrackedPlayer(player, false);
     this.updateProximity();
   }
@@ -179,7 +234,10 @@ export class OfficeEngine implements IOfficeEngine {
   ): void {
     if (userId === this.selfId) return;
     const tracked = this.players.get(userId);
-    if (!tracked) return;
+    if (!tracked) {
+      this.pendingPositions.set(userId, { x, y, dir, moving, zone });
+      return;
+    }
 
     const dist = Math.hypot(x - tracked.renderX, y - tracked.renderY);
     tracked.targetX = x;
@@ -201,10 +259,17 @@ export class OfficeEngine implements IOfficeEngine {
 
   public removePlayer(userId: string): void {
     if (userId === this.selfId) return;
+    if (!this.initialized) {
+      this.pendingUpserts.delete(userId);
+      this.pendingPositions.delete(userId);
+      this.pendingRemovals.add(userId);
+      return;
+    }
     const tracked = this.players.get(userId);
     if (!tracked) return;
     tracked.visual.container.destroy({ children: true });
     this.players.delete(userId);
+    this.pendingPositions.delete(userId);
     this.updateProximity();
   }
 
@@ -240,8 +305,9 @@ export class OfficeEngine implements IOfficeEngine {
     this.input.clearClickTarget();
     this.juice?.hideDestinationMarker();
     this.camera.clearFocus();
-    if (this.isSitting) {
+    if (this.isSitting || this.sittingSpot) {
       this.isSitting = false;
+      this.sittingSpot = null;
       self.visual.setSitting(false);
     }
 
@@ -293,22 +359,68 @@ export class OfficeEngine implements IOfficeEngine {
     if (!this.input.isEnabled()) return;
     this.input.setVirtualMoveVector(vx, vy);
     if (Math.hypot(vx, vy) > 0.05) {
+      this.pendingInteractSpot = null;
       this.juice?.hideDestinationMarker();
     }
   }
 
   public triggerInteract(): void {
     const self = this.players.get(this.selfId);
+    if (!self || !this.input.isEnabled()) return;
+    if (this.sittingSpot && (!this.activeInteractable || this.sittingSpot.id === this.activeInteractable.id)) {
+      this.standUp(self, true);
+      return;
+    }
     const spot = this.activeInteractable;
-    if (!self || !spot || !this.input.isEnabled()) return;
+    if (!spot) return;
+    this.interactWithSpot(spot);
+  }
 
+  private standUp(self: TrackedPlayer, emitMove: boolean): void {
+    if (!this.sittingSpot) return;
+    const spot = this.sittingSpot;
+    this.sittingSpot = null;
+    this.isSitting = false;
+    self.visual.setSitting(false);
+
+    self.renderX = spot.approachX;
+    self.renderY = spot.approachY;
+    self.targetX = spot.approachX;
+    self.targetY = spot.approachY;
+    self.moving = false;
+    self.data.x = spot.approachX;
+    self.data.y = spot.approachY;
+    self.data.moving = false;
+
+    const zone = getZoneAt(self.renderX, self.renderY);
+    self.zone = zone.id;
+    self.data.zone = zone.id;
+    if (this.currentZoneId !== zone.id) {
+      this.currentZoneId = zone.id;
+      this.callbacks?.onZoneChange(zone.id, zone.label);
+    }
+
+    if (emitMove) {
+      this.juice?.triggerSquash(self.visual.squash, 0.16);
+      this.callbacks?.onMove(
+        Math.round(self.renderX),
+        Math.round(self.renderY),
+        self.dir,
+        false,
+        self.zone
+      );
+      this.updateInteractable(self.renderX, self.renderY);
+    }
+  }
+
+  private interactWithSpot(spot: OfficeInteractableSpot): void {
+    const self = this.players.get(this.selfId);
+    if (!self || !this.input.isEnabled()) return;
+
+    this.pendingInteractSpot = null;
     this.input.clearClickTarget();
     this.juice?.hideDestinationMarker();
     this.camera.clearFocus();
-    if (this.isSitting) {
-      this.isSitting = false;
-      self.visual.setSitting(false);
-    }
 
     self.renderX = spot.seatX;
     self.renderY = spot.seatY;
@@ -323,6 +435,7 @@ export class OfficeEngine implements IOfficeEngine {
 
     const sitKind = spot.kind === 'desk' || spot.kind === 'meeting' || spot.kind === 'sofa';
     this.isSitting = sitKind;
+    this.sittingSpot = sitKind ? spot : null;
     self.visual.setSitting(sitKind);
 
     const zone = getZoneAt(self.renderX, self.renderY);
@@ -360,6 +473,7 @@ export class OfficeEngine implements IOfficeEngine {
       this.app.ticker.remove(this.onTick);
       this.app.stage.off('pointerdown', this.handleStagePointerDown);
       this.app.canvas.removeEventListener('wheel', this.handleWheel);
+      this.app.canvas.removeEventListener('contextmenu', this.handleContextMenu);
       this.juice?.destroy();
 
       const globalObj = window as unknown as { officeApp?: Application };
@@ -381,31 +495,40 @@ export class OfficeEngine implements IOfficeEngine {
   }
 
   private createOrUpdateTrackedPlayer(player: PlayerPresence, isInitialSelf: boolean): void {
-    const existing = this.players.get(player.user_id);
+    const safeX = Number.isFinite(player.x) ? player.x : 240;
+    const safeY = Number.isFinite(player.y) ? player.y : 840;
+    const safePlayer: PlayerPresence = { ...player, x: safeX, y: safeY };
+
+    const existing = this.players.get(safePlayer.user_id);
     if (existing) {
-      const isSelf = player.user_id === this.selfId;
+      if (existing.visual.container.parent !== this.avatarLayer) {
+        this.avatarLayer.addChild(existing.visual.container);
+      }
+      existing.visual.container.visible = true;
+
+      const isSelf = safePlayer.user_id === this.selfId;
       // Preserve local authoritative position for self after init
       existing.data = isSelf
         ? {
-            ...player,
+            ...safePlayer,
             x: existing.renderX,
             y: existing.renderY,
             dir: existing.dir,
             moving: existing.moving,
             zone: existing.zone,
           }
-        : { ...player };
+        : { ...safePlayer };
 
       if (!isSelf) {
-        const dist = Math.hypot(player.x - existing.renderX, player.y - existing.renderY);
-        existing.targetX = player.x;
-        existing.targetY = player.y;
-        existing.dir = player.dir;
-        existing.moving = player.moving;
-        existing.zone = player.zone;
+        const dist = Math.hypot(safeX - existing.renderX, safeY - existing.renderY);
+        existing.targetX = safeX;
+        existing.targetY = safeY;
+        existing.dir = safePlayer.dir;
+        existing.moving = safePlayer.moving;
+        existing.zone = safePlayer.zone;
         if (dist > 320) {
-          existing.renderX = player.x;
-          existing.renderY = player.y;
+          existing.renderX = safeX;
+          existing.renderY = safeY;
         }
       }
 
@@ -413,27 +536,36 @@ export class OfficeEngine implements IOfficeEngine {
       return;
     }
 
-    const isSelf = player.user_id === this.selfId;
-    const visual = new AvatarVisual(player, isSelf);
-    visual.container.position.set(player.x, player.y);
-    visual.container.zIndex = player.y;
+    const pendingPos = this.pendingPositions.get(safePlayer.user_id);
+    this.pendingPositions.delete(safePlayer.user_id);
+    const startX = pendingPos ? pendingPos.x : safeX;
+    const startY = pendingPos ? pendingPos.y : safeY;
+    const startDir = pendingPos ? pendingPos.dir : safePlayer.dir;
+    const startMoving = isInitialSelf ? false : pendingPos ? pendingPos.moving : safePlayer.moving;
+    const startZone = pendingPos ? pendingPos.zone : safePlayer.zone;
+
+    const isSelf = safePlayer.user_id === this.selfId;
+    const visual = new AvatarVisual(safePlayer, isSelf);
+    visual.container.position.set(startX, startY);
+    visual.container.zIndex = startY;
+    visual.container.visible = true;
 
     visual.container.on('pointerdown', (e) => {
       e.stopPropagation();
-      this.callbacks?.onPlayerClick(player.user_id);
+      this.callbacks?.onPlayerClick(safePlayer.user_id);
     });
 
     this.avatarLayer.addChild(visual.container);
-    this.players.set(player.user_id, {
-      data: { ...player },
+    this.players.set(safePlayer.user_id, {
+      data: { ...safePlayer, x: startX, y: startY, dir: startDir, moving: startMoving, zone: startZone },
       visual,
-      renderX: player.x,
-      renderY: player.y,
-      targetX: player.x,
-      targetY: player.y,
-      dir: player.dir,
-      moving: isInitialSelf ? false : player.moving,
-      zone: player.zone,
+      renderX: startX,
+      renderY: startY,
+      targetX: startX,
+      targetY: startY,
+      dir: startDir,
+      moving: startMoving,
+      zone: startZone,
     });
   }
 
@@ -442,13 +574,41 @@ export class OfficeEngine implements IOfficeEngine {
     const self = this.players.get(this.selfId);
     if (!self) return;
     const world = this.camera.screenToWorld(e.global.x, e.global.y);
-    const path = findOfficePath(self.renderX, self.renderY, world.x, world.y);
+
+    // Clicking directly on or right next to a chair/spot auto-walks there and sits!
+    const clickedSpot = findInteractableAtPoint(world.x, world.y, 40);
+    const startX = this.sittingSpot ? this.sittingSpot.approachX : self.renderX;
+    const startY = this.sittingSpot ? this.sittingSpot.approachY : self.renderY;
+    if (clickedSpot) {
+      this.pendingInteractSpot = clickedSpot;
+      if (Math.hypot(clickedSpot.approachX - startX, clickedSpot.approachY - startY) <= 14) {
+        this.interactWithSpot(clickedSpot);
+        return;
+      }
+      const path = findOfficePath(startX, startY, clickedSpot.approachX, clickedSpot.approachY);
+      if (path.length === 0) {
+        this.interactWithSpot(clickedSpot);
+        return;
+      }
+      this.camera.clearFocus();
+      this.input.setPath(path);
+      this.juice?.showDestinationMarker(clickedSpot.approachX, clickedSpot.approachY);
+      this.juice?.showPath(startX, startY, path);
+      return;
+    }
+
+    this.pendingInteractSpot = null;
+    const path = findOfficePath(startX, startY, world.x, world.y);
     if (path.length === 0) return;
     this.camera.clearFocus();
     this.input.setPath(path);
     const finalTarget = path[path.length - 1];
     this.juice?.showDestinationMarker(finalTarget.x, finalTarget.y);
-    this.juice?.showPath(self.renderX, self.renderY, path);
+    this.juice?.showPath(startX, startY, path);
+  };
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
   };
 
   private handleWheel = (e: WheelEvent): void => {
@@ -496,19 +656,38 @@ export class OfficeEngine implements IOfficeEngine {
   };
 
   private stepSelfPlayer(self: TrackedPlayer, dt: number): void {
-    const move = this.input.getMoveVector(self.renderX, self.renderY, dt, self.dir);
+    const moveOriginX = this.sittingSpot ? this.sittingSpot.approachX : self.renderX;
+    const moveOriginY = this.sittingSpot ? this.sittingSpot.approachY : self.renderY;
+    const move = this.input.getMoveVector(moveOriginX, moveOriginY, dt, self.dir);
 
     if (move.arrivedOrCancelled) {
       this.juice?.hideDestinationMarker();
+      if (
+        this.pendingInteractSpot &&
+        Math.hypot(
+          this.pendingInteractSpot.approachX - moveOriginX,
+          this.pendingInteractSpot.approachY - moveOriginY
+        ) <= 56
+      ) {
+        const spot = this.pendingInteractSpot;
+        this.pendingInteractSpot = null;
+        this.interactWithSpot(spot);
+        this.updateInteractable(self.renderX, self.renderY);
+        return;
+      }
+      this.pendingInteractSpot = null;
     } else if (move.waypointAdvanced) {
-      this.juice?.showPath(self.renderX, self.renderY, this.input.getPathQueue());
+      this.juice?.showPath(moveOriginX, moveOriginY, this.input.getPathQueue());
     }
 
     if (move.moving) {
       if (!this.input.getClickTarget()) {
+        this.pendingInteractSpot = null;
         this.juice?.hideDestinationMarker();
       }
-      if (this.isSitting) {
+      if (this.sittingSpot) {
+        this.standUp(self, false);
+      } else if (this.isSitting) {
         this.isSitting = false;
         self.visual.setSitting(false);
       }
@@ -576,7 +755,7 @@ export class OfficeEngine implements IOfficeEngine {
   }
 
   private updateInteractable(x: number, y: number): void {
-    const nearest = findNearestInteractable(x, y, 84);
+    const nearest = findNearestInteractable(x, y, 104);
     const prevId = this.activeInteractable?.id ?? null;
     const nextId = nearest?.id ?? null;
 

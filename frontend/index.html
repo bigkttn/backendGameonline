@@ -25,32 +25,32 @@
         aria-label="WorkSpace Town Virtual Office"
       ></main>
 
-      <!-- Non-overlapping Safe-Area HUD Shell -->
-      <div class="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between gap-2 ws-safe-shell">
-        <!-- Top Attendance & Status Bar -->
-        <header id="attendance-bar-root" class="pointer-events-none shrink-0"></header>
+      <!-- Non-overlapping Safe-Area Floating Game HUD Shell -->
+      <div id="hud-shell" class="hidden pointer-events-none fixed inset-0 z-20 flex flex-col justify-between gap-2 ws-safe-shell">
+        <!-- Top Floating Corner Islands (Left: Player + Shift CTA | Right: Room + Map + Team/Chat) -->
+        <header id="attendance-bar-root" class="pointer-events-none shrink-0 relative z-30"></header>
 
-        <!-- Middle Lane: Toasts (top-left) + Minimap/Joystick (bottom-left) + Collapsible Discord Sidebar (right) -->
+        <!-- Middle Lane: Floating Top-Left Map+Zones Card + Bottom-Left Joystick + Top-Center Toast + Right Team/Chat Drawer -->
         <div class="pointer-events-none relative flex-1 min-h-0 flex justify-between items-stretch gap-2">
-          <div class="pointer-events-none flex flex-col justify-end items-start gap-2 min-w-0">
-            <div id="joystick-root" class="pointer-events-none hidden"></div>
+          <div class="pointer-events-none flex flex-col justify-between items-start gap-2 min-w-0 z-20">
             <div id="minimap-root" class="pointer-events-none"></div>
+            <div id="joystick-root" class="pointer-events-none hidden"></div>
           </div>
 
-          <!-- Accessible Live Toast Region (never overlaps top bar or center modal) -->
+          <!-- Accessible Compact Game Toast Region -->
           <div
             id="toast-root"
             aria-live="polite"
             aria-atomic="false"
-            class="pointer-events-none absolute top-0 left-0 z-30 flex flex-col items-start gap-2 w-full max-w-xs"
+            class="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 w-full max-w-sm px-2"
           ></div>
 
-          <!-- Collapsible Right Discord-style Sidebar -->
-          <aside id="sidebar-root" class="pointer-events-none h-full max-h-full flex items-stretch ml-auto"></aside>
+          <!-- Collapsible Right Team & Chat Drawer -->
+          <aside id="sidebar-root" class="pointer-events-none h-full max-h-full flex items-stretch ml-auto z-20"></aside>
         </div>
 
-        <!-- Bottom Floating Interact Prompt + Media & Quick-Jump Dock + Screen Share Stage -->
-        <div class="pointer-events-none shrink-0 flex flex-col items-center gap-2">
+        <!-- Bottom Floating Interact Prompt + 5-Button Game Action Capsule + Screen Share Stage -->
+        <div class="pointer-events-none shrink-0 flex flex-col items-center gap-2 relative z-30">
           <div id="interact-prompt-root" class="pointer-events-none hidden"></div>
           <footer id="media-dock-root" class="pointer-events-none w-full flex flex-col items-center gap-2"></footer>
         </div>
@@ -60,6 +60,7 @@
       <div id="auth-modal-root" class="fixed inset-0 z-40 hidden"></div>
       <div id="history-modal-root" class="fixed inset-0 z-40 hidden"></div>
       <div id="room-modal-root" class="fixed inset-0 z-40 hidden"></div>
+      <div id="customize-modal-root" class="fixed inset-0 z-40 hidden"></div>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

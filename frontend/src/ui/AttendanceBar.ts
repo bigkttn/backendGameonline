@@ -4,18 +4,25 @@ import type {
   DailySummary,
   User,
   WorkStatus,
+  WorkType,
 } from "../types/protocol";
 import { Icons, makeIcon } from "./icons";
+import { getWorkTypeMeta, WORK_TYPE_OPTIONS } from "./workTypeMeta";
 
 export interface RoomBadgeState {
   code: string;
   name: string;
   hasPasscode: boolean;
+  workType?: string;
 }
 
 export interface AttendanceBarActions {
   onAttendanceAction(eventType: AttendanceEventType): Promise<void>;
   onStatusChange(status: WorkStatus): void;
+  onWorkTypeChange(workType: WorkType): void;
+  onToggleMinimap(): boolean;
+  onToggleSidebar(): boolean;
+  onOpenCustomize(): void;
   onOpenHistory(): void;
   onOpenRooms(): void;
   onCopyInvite(): void;
@@ -24,62 +31,70 @@ export interface AttendanceBarActions {
 
 const STATUS_META: Record<
   WorkStatus,
-  { label: string; dotClass: string; badgeClass: string }
+  { label: string; dotClass: string; textClass: string }
 > = {
   working: {
     label: "กำลังทำงาน",
     dotClass: "bg-emerald-400",
-    badgeClass: "bg-emerald-950/90 border-emerald-500/50 text-emerald-100",
+    textClass: "text-emerald-300",
   },
   lunch: {
     label: "พักเที่ยง",
     dotClass: "bg-amber-400",
-    badgeClass: "bg-amber-950/90 border-amber-500/50 text-amber-100",
+    textClass: "text-amber-300",
   },
   meeting: {
     label: "ประชุม",
     dotClass: "bg-purple-400",
-    badgeClass: "bg-purple-950/90 border-purple-500/50 text-purple-100",
+    textClass: "text-purple-300",
   },
   away: {
     label: "พักสายตา",
     dotClass: "bg-slate-400",
-    badgeClass: "bg-slate-800/90 border-slate-600 text-slate-200",
+    textClass: "text-slate-300",
   },
   clocked_out: {
     label: "ออกงานแล้ว",
     dotClass: "bg-red-400",
-    badgeClass: "bg-red-950/90 border-red-500/50 text-red-100",
+    textClass: "text-red-300",
   },
   offline: {
     label: "ออฟไลน์",
     dotClass: "bg-slate-500",
-    badgeClass: "bg-slate-900 border-slate-700 text-slate-300",
+    textClass: "text-slate-400",
   },
 };
 
 const ACTION_CONFIG: Record<
   AttendanceEventType,
-  { label: string; btnClass: string; icon: typeof Icons.LogIn }
+  { label: string; shortLabel: string; btnClass: string; icon: typeof Icons.LogIn }
 > = {
   clock_in: {
     label: "เข้างาน",
-    btnClass: "bg-emerald-600 hover:bg-emerald-500 text-white",
+    shortLabel: "เข้างาน",
+    btnClass:
+      "bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/25 border border-emerald-300/40",
     icon: Icons.LogIn,
   },
   lunch_start: {
     label: "พักเที่ยง",
-    btnClass: "bg-amber-600 hover:bg-amber-500 text-white",
+    shortLabel: "พักเที่ยง",
+    btnClass:
+      "bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/25 border border-amber-300/40",
     icon: Icons.Coffee,
   },
   lunch_end: {
     label: "เข้างานรอบบ่าย",
-    btnClass: "bg-indigo-600 hover:bg-indigo-500 text-white",
+    shortLabel: "รอบบ่าย",
+    btnClass:
+      "bg-indigo-500 hover:bg-indigo-400 text-white shadow-lg shadow-indigo-500/30 border border-indigo-300/40",
     icon: Icons.LogIn,
   },
   clock_out: {
     label: "ออกงาน",
-    btnClass: "bg-red-600 hover:bg-red-500 text-white",
+    shortLabel: "ออก",
+    btnClass:
+      "bg-rose-600/90 hover:bg-rose-500 text-white shadow-lg shadow-rose-600/25 border border-rose-400/40",
     icon: Icons.LogOut,
   },
 };
@@ -90,19 +105,50 @@ export class AttendanceBar {
   private user: User | null = null;
   private summary: DailySummary | null = null;
   private currentStatus: WorkStatus = "away";
+  private minimapOpen = false;
+  private sidebarOpen = false;
+  private onlineCount = 1;
+  private unreadChat = 0;
+  private profileMenuOpen = false;
   private wsState: WsConnectionState = "disconnected";
   private room: RoomBadgeState = {
     code: "MAIN",
     name: "ออฟฟิศหลัก (Main Office)",
     hasPasscode: false,
   };
+  private visible = false;
   private pendingAction = false;
-  private timerEl: HTMLElement | null = null;
+  private timerEls: HTMLElement[] = [];
   private timerId: number | null = null;
+  private outsideClickHandler: ((e: PointerEvent) => void) | null = null;
+  private escHandler: ((e: KeyboardEvent) => void) | null = null;
 
   constructor(root: HTMLElement, actions: AttendanceBarActions) {
     this.root = root;
     this.actions = actions;
+
+    this.outsideClickHandler = (e: PointerEvent) => {
+      if (!this.profileMenuOpen) return;
+      const target = e.target as Node | null;
+      if (target && !this.root.contains(target)) {
+        this.profileMenuOpen = false;
+        this.render();
+      }
+    };
+    this.escHandler = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && this.profileMenuOpen) {
+        this.profileMenuOpen = false;
+        this.render();
+      }
+    };
+    window.addEventListener("pointerdown", this.outsideClickHandler);
+    window.addEventListener("keydown", this.escHandler);
+  }
+
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    if (!visible) this.profileMenuOpen = false;
+    this.render();
   }
 
   setUser(user: User | null): void {
@@ -119,11 +165,35 @@ export class AttendanceBar {
   }
 
   setStatus(status: WorkStatus): void {
+    if (this.currentStatus === status) return;
     this.currentStatus = status;
     this.render();
   }
 
+  setMinimapOpen(open: boolean): void {
+    if (this.minimapOpen === open) return;
+    this.minimapOpen = open;
+    this.render();
+  }
+
+  setSidebarState(open: boolean, onlineCount?: number, unreadChat?: number): void {
+    const nextOnline = onlineCount ?? this.onlineCount;
+    const nextUnread = unreadChat ?? this.unreadChat;
+    if (
+      this.sidebarOpen === open &&
+      this.onlineCount === nextOnline &&
+      this.unreadChat === nextUnread
+    ) {
+      return;
+    }
+    this.sidebarOpen = open;
+    this.onlineCount = nextOnline;
+    this.unreadChat = nextUnread;
+    this.render();
+  }
+
   setWsState(state: WsConnectionState): void {
+    if (this.wsState === state) return;
     this.wsState = state;
     this.render();
   }
@@ -138,6 +208,14 @@ export class AttendanceBar {
       window.clearInterval(this.timerId);
       this.timerId = null;
     }
+    if (this.outsideClickHandler) {
+      window.removeEventListener("pointerdown", this.outsideClickHandler);
+      this.outsideClickHandler = null;
+    }
+    if (this.escHandler) {
+      window.removeEventListener("keydown", this.escHandler);
+      this.escHandler = null;
+    }
   }
 
   private render(): void {
@@ -145,166 +223,92 @@ export class AttendanceBar {
       window.clearInterval(this.timerId);
       this.timerId = null;
     }
+    this.timerEls = [];
 
-    if (!this.user) {
+    if (!this.user || !this.visible) {
       this.root.replaceChildren();
       return;
     }
 
-    const bar = document.createElement("div");
-    bar.className =
-      "pointer-events-auto ws-panel rounded-2xl px-2.5 sm:px-3.5 py-2 flex flex-wrap items-center justify-between gap-2";
+    // Transparent full-width flex row holding TWO floating corner islands — center stays 100% open!
+    const shell = document.createElement("div");
+    shell.className =
+      "pointer-events-none w-full flex items-start justify-between gap-2";
 
-    // Left: Brand + User Pill + Status Badge
-    const leftGroup = document.createElement("div");
-    leftGroup.className = "flex items-center gap-2 flex-wrap";
+    // =========================================================================
+    // TOP-LEFT ISLAND: Player Portrait Chip (with Popover) + Shift Action CTA
+    // =========================================================================
+    const leftAnchor = document.createElement("div");
+    leftAnchor.className = "pointer-events-none relative flex items-center gap-1.5 sm:gap-2 min-w-0";
 
-    const brand = document.createElement("div");
-    brand.className = "hidden sm:flex items-center gap-2 pr-2.5 border-r border-slate-700/80";
-    const brandIcon = document.createElement("span");
-    brandIcon.className =
-      "w-8 h-8 rounded-lg bg-indigo-600/25 border border-indigo-400/40 flex items-center justify-center text-indigo-300";
-    brandIcon.appendChild(makeIcon(Icons.Building2, "w-4 h-4"));
-    const brandText = document.createElement("h1");
-    brandText.className = "font-display font-bold text-sm tracking-tight text-white";
-    brandText.textContent = "WorkSpace Town";
-    brand.append(brandIcon, brandText);
+    const statusMeta = STATUS_META[this.currentStatus] ?? STATUS_META.away;
+    const wtMeta = getWorkTypeMeta(this.user.work_type);
 
-    // User pill
-    const userPill = document.createElement("div");
-    userPill.className =
-      "flex items-center gap-2 rounded-xl bg-slate-900/90 border border-slate-700/80 px-2.5 py-1.5";
-    const avatarDot = document.createElement("span");
-    avatarDot.className = "w-3.5 h-3.5 rounded-full border border-white/60 shrink-0";
-    avatarDot.style.backgroundColor = this.user.avatar_color || "#6366F1";
+    // 1. Player Portrait Pill (opens clean Game Profile / Status / Work Type Popover)
+    const profileBtn = document.createElement("button");
+    profileBtn.type = "button";
+    profileBtn.dataset.playerMenu = "true";
+    profileBtn.ariaExpanded = String(this.profileMenuOpen);
+    profileBtn.ariaLabel = `${this.user.display_name} — เปิดเมนูสถานะ ประเภทงาน และแต่งตัว 3D`;
+    profileBtn.title = "คลิกเพื่อเปลี่ยนสถานะ, ประเภทงาน หรือแต่งตัว 3D";
+    profileBtn.className = [
+      "pointer-events-auto ws-hud-pill ws-touch-target rounded-full pl-1.5 pr-2.5 sm:pr-3 flex items-center gap-2 transition active:scale-[0.98] cursor-pointer max-w-[168px] sm:max-w-[230px]",
+      this.profileMenuOpen
+        ? "ring-2 ring-indigo-400/80 border-indigo-400/70"
+        : "hover:border-slate-500/80",
+    ].join(" ");
 
-    const userText = document.createElement("div");
-    userText.className = "leading-tight";
-    const nameEl = document.createElement("div");
-    nameEl.className = "text-xs font-semibold text-white";
-    nameEl.textContent = this.user.display_name;
-    const deptEl = document.createElement("div");
-    deptEl.className = "text-[11px] text-slate-300 flex items-center gap-1.5";
-    deptEl.textContent = this.user.department || "General";
+    const avatarBadge = document.createElement("span");
+    avatarBadge.className =
+      "relative w-8 h-8 rounded-full border-2 border-white/40 flex items-center justify-center text-xs font-bold text-white shrink-0 shadow-inner";
+    avatarBadge.style.backgroundColor = this.user.avatar_color || "#6366F1";
+    avatarBadge.textContent = (this.user.display_name || this.user.username)
+      .slice(0, 1)
+      .toUpperCase();
 
-    const wsStatusWrap = document.createElement("span");
-    wsStatusWrap.setAttribute("role", "status");
-    const wsLabel =
-      this.wsState === "connected"
-        ? "เชื่อมต่อเซิร์ฟเวอร์แล้ว"
-        : "กำลังเชื่อมต่อใหม่...";
-    wsStatusWrap.title = wsLabel;
-    wsStatusWrap.className = "inline-flex items-center";
-    const wsDot = document.createElement("span");
-    wsDot.setAttribute("aria-hidden", "true");
-    wsDot.className =
-      this.wsState === "connected"
-        ? "inline-block w-1.5 h-1.5 rounded-full bg-emerald-400"
-        : "inline-block w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse";
-    const wsSr = document.createElement("span");
-    wsSr.className = "sr-only";
-    wsSr.textContent = wsLabel;
-    wsStatusWrap.append(wsDot, wsSr);
-    deptEl.appendChild(wsStatusWrap);
+    const statusDot = document.createElement("span");
+    statusDot.className = `absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-slate-950 ${statusMeta.dotClass}`;
+    avatarBadge.appendChild(statusDot);
 
-    userText.append(nameEl, deptEl);
-    userPill.append(avatarDot, userText);
+    const identity = document.createElement("span");
+    identity.className = "flex flex-col text-left leading-tight min-w-0";
 
-    // Room switcher pill + invite copy button
-    const roomControls = document.createElement("div");
-    roomControls.className = "flex items-center gap-1.5";
+    const nameRow = document.createElement("span");
+    nameRow.className = "text-xs font-bold text-white truncate flex items-center gap-1";
+    nameRow.textContent = this.user.display_name;
 
-    const roomBtn = document.createElement("button");
-    roomBtn.type = "button";
-    roomBtn.dataset.roomTrigger = "true";
-    roomBtn.ariaLabel = `ห้อง ${this.room.code} — คลิกเพื่อเปลี่ยนหรือสร้างห้องออฟฟิศ`;
-    roomBtn.title = `ห้อง ${this.room.name} (${this.room.code}) — คลิกเพื่อเปลี่ยนหรือสร้างห้อง`;
-    roomBtn.className =
-      "ws-touch-target px-2.5 sm:px-3 rounded-xl bg-indigo-950/90 hover:bg-indigo-900/90 active:scale-[0.98] border border-indigo-400/50 text-indigo-100 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer";
-    roomBtn.appendChild(
-      makeIcon(
-        this.room.hasPasscode ? Icons.Lock : Icons.DoorOpen,
-        "w-4 h-4 text-indigo-300 shrink-0"
-      )
+    const subRow = document.createElement("span");
+    subRow.className = "text-[10px] font-medium text-slate-300 truncate flex items-center gap-1";
+    const statusText = document.createElement("span");
+    statusText.className = statusMeta.textClass;
+    statusText.textContent = statusMeta.label;
+    const sep = document.createElement("span");
+    sep.className = "text-slate-500";
+    sep.textContent = "•";
+    const wtText = document.createElement("span");
+    wtText.textContent = wtMeta.shortLabel;
+    subRow.append(statusText, sep, wtText);
+
+    identity.append(nameRow, subRow);
+
+    const chev = makeIcon(
+      this.profileMenuOpen ? Icons.ChevronUp : Icons.ChevronDown,
+      "w-3.5 h-3.5 text-slate-400 shrink-0 hidden sm:block"
     );
-    const roomCodeSpan = document.createElement("span");
-    roomCodeSpan.className = "font-mono tracking-wider text-white";
-    roomCodeSpan.textContent = this.room.code;
-    const roomNameSpan = document.createElement("span");
-    roomNameSpan.className =
-      "hidden xl:inline text-indigo-200 font-normal max-w-[140px] truncate";
-    roomNameSpan.textContent = this.room.name;
-    roomBtn.append(roomCodeSpan, roomNameSpan);
-    roomBtn.addEventListener("click", () => this.actions.onOpenRooms());
+    profileBtn.append(avatarBadge, identity, chev);
+    profileBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.profileMenuOpen = !this.profileMenuOpen;
+      this.render();
+    });
+    leftAnchor.appendChild(profileBtn);
 
-    const copyInviteBtn = document.createElement("button");
-    copyInviteBtn.type = "button";
-    copyInviteBtn.dataset.copyInvite = "true";
-    copyInviteBtn.ariaLabel = "คัดลอกลิงก์เชิญเข้าห้อง";
-    copyInviteBtn.title = `คัดลอกลิงก์เชิญเข้าห้อง ${this.room.code}`;
-    copyInviteBtn.className =
-      "ws-touch-target px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.98] border border-slate-700 text-slate-200 hover:text-white flex items-center justify-center transition cursor-pointer";
-    copyInviteBtn.appendChild(makeIcon(Icons.Copy, "w-4 h-4"));
-    copyInviteBtn.addEventListener("click", () => this.actions.onCopyInvite());
-
-    roomControls.append(roomBtn, copyInviteBtn);
-
-    // Current Status Badge + quick manual status switch (meeting / away / working)
-    const meta = STATUS_META[this.currentStatus] ?? STATUS_META.away;
-    const statusBadge = document.createElement("div");
-    statusBadge.className = `flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold ${meta.badgeClass}`;
-    const sDot = document.createElement("span");
-    sDot.className = `w-2 h-2 rounded-full ${meta.dotClass}`;
-    statusBadge.append(sDot, document.createTextNode(meta.label));
-
-    // Quick status selector when working/meeting/away
-    if (
-      this.currentStatus === "working" ||
-      this.currentStatus === "meeting" ||
-      this.currentStatus === "away"
-    ) {
-      const quickSelect = document.createElement("select");
-      quickSelect.ariaLabel = "สลับสถานะการทำงาน";
-      quickSelect.className =
-        "hidden md:block h-11 rounded-xl bg-slate-900 border border-slate-700 px-2.5 text-xs text-slate-200 cursor-pointer";
-      const opts: { value: WorkStatus; label: string }[] = [
-        { value: "working", label: "สถานะ: กำลังทำงาน" },
-        { value: "meeting", label: "สถานะ: ประชุม" },
-        { value: "away", label: "สถานะ: พักสายตา" },
-      ];
-      for (const opt of opts) {
-        const el = document.createElement("option");
-        el.value = opt.value;
-        el.textContent = opt.label;
-        if (opt.value === this.currentStatus) el.selected = true;
-        quickSelect.appendChild(el);
-      }
-      quickSelect.addEventListener("change", () => {
-        this.actions.onStatusChange(quickSelect.value as WorkStatus);
-      });
-      leftGroup.append(brand, roomControls, userPill, statusBadge, quickSelect);
-    } else {
-      leftGroup.append(brand, roomControls, userPill, statusBadge);
-    }
-
-    // Center/Right: Elapsed Work Timer + Next Attendance Action Buttons + History + Logout
-    const rightGroup = document.createElement("div");
-    rightGroup.className = "flex items-center gap-2 flex-wrap";
-
-    // Timer
-    const timerPill = document.createElement("div");
-    timerPill.className =
-      "hidden sm:flex items-center gap-1.5 rounded-xl bg-slate-900/90 border border-slate-700 px-3 h-11 text-xs font-mono tabular-nums text-slate-100";
-    timerPill.appendChild(makeIcon(Icons.Clock, "w-4 h-4 text-indigo-300"));
-    const timerValue = document.createElement("span");
-    timerValue.className = "font-semibold tracking-wider tabular-nums";
-    timerValue.textContent = this.computeElapsedFormatted();
-    this.timerEl = timerValue;
-    timerPill.appendChild(timerValue);
-    rightGroup.appendChild(timerPill);
-
-    // Allowed action buttons
+    // 2. Primary Attendance Action CTA(s) — vibrant, scannable in 0.5s
     const allowed = this.summary?.allowed_actions ?? ["clock_in"];
+    const isClockedIn = Boolean(
+      this.summary?.clock_in_at && !this.summary?.clock_out_at
+    );
+
     for (const actionType of allowed) {
       const cfg = ACTION_CONFIG[actionType];
       if (!cfg) continue;
@@ -312,11 +316,14 @@ export class AttendanceBar {
       btn.type = "button";
       btn.disabled = this.pendingAction;
       btn.dataset.attendanceAction = actionType;
-      btn.className = `ws-touch-target px-3 sm:px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition active:scale-[0.98] cursor-pointer disabled:opacity-60 shadow-sm ${cfg.btnClass}`;
-      btn.append(
-        makeIcon(cfg.icon, "w-4 h-4"),
-        document.createTextNode(cfg.label)
-      );
+      btn.className = `pointer-events-auto ws-touch-target px-3 sm:px-4 rounded-full text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.97] cursor-pointer disabled:opacity-60 whitespace-nowrap ${cfg.btnClass}`;
+      const labelSpan = document.createElement("span");
+      labelSpan.className = "hidden sm:inline";
+      labelSpan.textContent = cfg.label;
+      const shortSpan = document.createElement("span");
+      shortSpan.className = "sm:hidden";
+      shortSpan.textContent = cfg.shortLabel;
+      btn.append(makeIcon(cfg.icon, "w-4 h-4"), labelSpan, shortSpan);
       btn.addEventListener("click", async () => {
         if (this.pendingAction) return;
         this.pendingAction = true;
@@ -328,51 +335,359 @@ export class AttendanceBar {
           this.render();
         }
       });
-      rightGroup.appendChild(btn);
+      leftAnchor.appendChild(btn);
     }
 
-    // History button
-    const historyBtn = document.createElement("button");
-    historyBtn.type = "button";
-    historyBtn.ariaLabel = "ประวัติเข้างาน";
-    historyBtn.className =
-      "ws-touch-target px-3 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-[0.98] border border-slate-600 text-slate-100 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer";
-    const histLabel = document.createElement("span");
-    histLabel.className = "hidden sm:inline";
-    histLabel.textContent = "ประวัติเข้างาน";
-    historyBtn.append(
-      makeIcon(Icons.History, "w-4 h-4 text-indigo-300"),
-      histLabel
-    );
-    historyBtn.addEventListener("click", () => this.actions.onOpenHistory());
-    rightGroup.appendChild(historyBtn);
+    // Live work timer chip — ONLY shown on desktop once clocked in (no noisy 00:00:00 before clock-in!)
+    if (isClockedIn) {
+      const timerPill = document.createElement("div");
+      timerPill.className =
+        "pointer-events-auto hidden md:flex items-center gap-1.5 ws-hud-pill rounded-full px-3 h-11 text-xs font-mono tabular-nums text-emerald-200";
+      timerPill.title = "เวลาทำงานวันนี้";
+      timerPill.appendChild(makeIcon(Icons.Clock, "w-3.5 h-3.5 text-emerald-400"));
+      const timerVal = document.createElement("span");
+      timerVal.className = "font-semibold tracking-wider";
+      timerVal.textContent = this.computeElapsedFormatted();
+      this.timerEls.push(timerVal);
+      timerPill.appendChild(timerVal);
+      leftAnchor.appendChild(timerPill);
+    }
 
-    // Logout button
+    // Floating Profile / Status / WorkType Popover (when open)
+    if (this.profileMenuOpen) {
+      leftAnchor.appendChild(this.buildProfilePopover(statusMeta));
+    }
+
+    // =========================================================================
+    // TOP-RIGHT ISLAND: Room Capsule + Map/Zones Toggle + Team/Chat Drawer Toggle
+    // =========================================================================
+    const rightAnchor = document.createElement("div");
+    rightAnchor.className = "pointer-events-none flex items-center gap-1.5 shrink-0";
+
+    // 1. Joined Room Pill + Copy Invite
+    const roomGroup = document.createElement("div");
+    roomGroup.className =
+      "pointer-events-auto ws-hud-pill rounded-full flex items-center overflow-hidden";
+
+    const roomBtn = document.createElement("button");
+    roomBtn.type = "button";
+    roomBtn.dataset.roomTrigger = "true";
+    roomBtn.ariaLabel = `ห้อง ${this.room.code} — คลิกเพื่อเปลี่ยนห้องหรือกลับหน้า Lobby`;
+    roomBtn.title = `ห้อง ${this.room.name} (${this.room.code}) — คลิกเพื่อเปลี่ยนห้อง`;
+    roomBtn.className =
+      "ws-touch-target px-3 hover:bg-white/10 active:bg-white/15 text-xs font-bold flex items-center gap-1.5 text-white transition cursor-pointer";
+    roomBtn.appendChild(
+      makeIcon(
+        this.room.hasPasscode ? Icons.Lock : Icons.DoorOpen,
+        "w-4 h-4 text-indigo-300 shrink-0"
+      )
+    );
+    const codeEl = document.createElement("span");
+    codeEl.className = "font-mono tracking-wider max-w-[68px] sm:max-w-[96px] truncate";
+    codeEl.textContent = this.room.code;
+    roomBtn.appendChild(codeEl);
+    roomBtn.addEventListener("click", () => {
+      this.profileMenuOpen = false;
+      this.actions.onOpenRooms();
+    });
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.dataset.copyInvite = "true";
+    copyBtn.ariaLabel = "คัดลอกลิงก์เชิญเข้าห้อง";
+    copyBtn.title = `คัดลอกลิงก์เชิญห้อง ${this.room.code}`;
+    copyBtn.className =
+      "hidden sm:flex ws-touch-target border-l border-slate-700/70 hover:bg-white/10 active:bg-white/15 text-slate-300 hover:text-white items-center justify-center transition cursor-pointer";
+    copyBtn.appendChild(makeIcon(Icons.Copy, "w-4 h-4"));
+    copyBtn.addEventListener("click", () => this.actions.onCopyInvite());
+
+    roomGroup.append(roomBtn, copyBtn);
+
+    // 2. Map & Fast-Travel 1–5 Toggle Pill
+    const mapBtn = document.createElement("button");
+    mapBtn.type = "button";
+    mapBtn.dataset.minimapToggle = "true";
+    mapBtn.ariaPressed = String(this.minimapOpen);
+    mapBtn.ariaLabel = this.minimapOpen
+      ? "ซ่อนแผนที่และปุ่มวาร์ปโซน 1-5"
+      : "เปิดแผนที่และปุ่มวาร์ปโซน 1-5";
+    mapBtn.title = "เปิด/ปิดแผนที่ออฟฟิศ และวาร์ปโซน 1-5";
+    mapBtn.className = [
+      "pointer-events-auto ws-hud-pill ws-touch-target rounded-full px-3 text-xs font-semibold flex items-center gap-1.5 transition active:scale-95 cursor-pointer",
+      this.minimapOpen
+        ? "border-indigo-400/75 text-indigo-100 ring-1 ring-indigo-400/50 bg-indigo-950/80"
+        : "text-slate-200 hover:text-white hover:border-slate-500/80",
+    ].join(" ");
+    const mapText = document.createElement("span");
+    mapText.className = "hidden md:inline";
+    mapText.textContent = "แผนที่";
+    mapBtn.append(
+      makeIcon(Icons.Compass, "w-4 h-4 text-indigo-300"),
+      mapText
+    );
+    mapBtn.addEventListener("click", () => {
+      this.minimapOpen = this.actions.onToggleMinimap();
+      this.render();
+    });
+
+    // 3. Team & Chat Drawer Toggle Pill (with live online count + unread dot)
+    const chatBtn = document.createElement("button");
+    chatBtn.type = "button";
+    chatBtn.dataset.sidebarToggle = "true";
+    chatBtn.ariaExpanded = String(this.sidebarOpen);
+    chatBtn.ariaLabel = this.sidebarOpen
+      ? "ซ่อนแผงสมาชิกและแชททีม"
+      : "เปิดแผงสมาชิกและแชททีม";
+    chatBtn.title = "สมาชิกออนไลน์ & แชททีม";
+    chatBtn.className = [
+      "pointer-events-auto ws-hud-pill ws-touch-target relative rounded-full px-3 text-xs font-semibold flex items-center gap-1.5 transition active:scale-95 cursor-pointer",
+      this.sidebarOpen
+        ? "border-indigo-400/75 text-indigo-100 ring-1 ring-indigo-400/50 bg-indigo-950/80"
+        : "text-slate-200 hover:text-white hover:border-slate-500/80",
+    ].join(" ");
+    const countSpan = document.createElement("span");
+    countSpan.className = "font-bold tabular-nums";
+    countSpan.textContent = String(this.onlineCount);
+    chatBtn.append(
+      makeIcon(Icons.MessageSquare, "w-4 h-4 text-emerald-300"),
+      countSpan
+    );
+    if (!this.sidebarOpen && this.unreadChat > 0) {
+      const badge = document.createElement("span");
+      badge.className =
+        "absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center shadow ring-2 ring-slate-950";
+      badge.textContent = this.unreadChat > 9 ? "9+" : String(this.unreadChat);
+      chatBtn.appendChild(badge);
+    }
+    chatBtn.addEventListener("click", () => {
+      this.sidebarOpen = this.actions.onToggleSidebar();
+      if (this.sidebarOpen) this.unreadChat = 0;
+      this.render();
+    });
+
+    rightAnchor.append(roomGroup, mapBtn, chatBtn);
+    shell.append(leftAnchor, rightAnchor);
+    this.root.replaceChildren(shell);
+
+    if (this.timerEls.length > 0) {
+      this.timerId = window.setInterval(() => {
+        const formatted = this.computeElapsedFormatted();
+        for (const el of this.timerEls) {
+          el.textContent = formatted;
+        }
+      }, 1000);
+    }
+  }
+
+  private buildProfilePopover(statusMeta: {
+    label: string;
+    dotClass: string;
+    textClass: string;
+  }): HTMLElement {
+    const user = this.user!;
+    const pop = document.createElement("div");
+    pop.dataset.profilePopover = "true";
+    pop.className =
+      "pointer-events-auto ws-popover absolute top-[52px] left-0 w-[300px] max-w-[calc(100vw-20px)] rounded-2xl p-3.5 space-y-3 text-slate-100 z-40";
+    pop.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    // Header: Name + Dept + Connection + Live Work Timer
+    const head = document.createElement("div");
+    head.className =
+      "flex items-center justify-between gap-2 pb-2.5 border-b border-slate-700/70";
+
+    const headLeft = document.createElement("div");
+    headLeft.className = "min-w-0";
+    const nameEl = document.createElement("div");
+    nameEl.className = "text-sm font-bold text-white truncate";
+    nameEl.textContent = user.display_name;
+    const deptEl = document.createElement("div");
+    deptEl.className = "text-[11px] text-slate-300 flex items-center gap-1.5";
+    const connDot = document.createElement("span");
+    connDot.className =
+      this.wsState === "connected"
+        ? "w-2 h-2 rounded-full bg-emerald-400"
+        : "w-2 h-2 rounded-full bg-amber-400 animate-pulse";
+    deptEl.append(
+      connDot,
+      document.createTextNode(
+        `${user.department || "General"} • ${this.wsState === "connected" ? "ออนไลน์" : "กำลังเชื่อม..."}`
+      )
+    );
+    headLeft.append(nameEl, deptEl);
+
+    const timerBox = document.createElement("div");
+    timerBox.className =
+      "px-2.5 py-1 rounded-lg bg-slate-900/90 border border-slate-700/80 text-[11px] font-mono tabular-nums text-indigo-200 flex items-center gap-1 shrink-0";
+    timerBox.appendChild(makeIcon(Icons.Clock, "w-3.5 h-3.5 text-indigo-300"));
+    const tVal = document.createElement("span");
+    tVal.textContent = this.computeElapsedFormatted();
+    this.timerEls.push(tVal);
+    timerBox.appendChild(tVal);
+
+    head.append(headLeft, timerBox);
+    pop.appendChild(head);
+
+    // Status switcher (3 tactile pills)
+    const statusSec = document.createElement("div");
+    statusSec.className = "space-y-1.5";
+    const stTitle = document.createElement("div");
+    stTitle.className = "text-[11px] font-semibold text-slate-300 flex items-center justify-between";
+    stTitle.textContent = "สถานะการทำงาน";
+    statusSec.appendChild(stTitle);
+
+    const canManualSwitch =
+      this.currentStatus === "working" ||
+      this.currentStatus === "meeting" ||
+      this.currentStatus === "away";
+
+    if (canManualSwitch) {
+      const grid = document.createElement("div");
+      grid.className = "grid grid-cols-3 gap-1.5";
+      const opts: { value: WorkStatus; label: string; dot: string }[] = [
+        { value: "working", label: "ทำงาน", dot: "bg-emerald-400" },
+        { value: "meeting", label: "ประชุม", dot: "bg-purple-400" },
+        { value: "away", label: "พักสายตา", dot: "bg-slate-400" },
+      ];
+      for (const opt of opts) {
+        const active = this.currentStatus === opt.value;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.ariaPressed = String(active);
+        btn.className = [
+          "min-h-[44px] px-2 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1.5 border transition cursor-pointer",
+          active
+            ? "bg-indigo-600/35 border-indigo-400 text-white"
+            : "bg-slate-900/80 hover:bg-slate-800 border-slate-700/80 text-slate-300",
+        ].join(" ");
+        const d = document.createElement("span");
+        d.className = `w-2 h-2 rounded-full ${opt.dot}`;
+        btn.append(d, document.createTextNode(opt.label));
+        btn.addEventListener("click", () => {
+          this.actions.onStatusChange(opt.value);
+          this.profileMenuOpen = false;
+          this.render();
+        });
+        grid.appendChild(btn);
+      }
+      statusSec.appendChild(grid);
+    } else {
+      const badge = document.createElement("div");
+      badge.className =
+        "rounded-xl bg-slate-900/80 border border-slate-700/80 px-3 py-2 text-xs text-slate-200 flex items-center gap-2";
+      const d = document.createElement("span");
+      d.className = `w-2 h-2 rounded-full ${statusMeta.dotClass}`;
+      badge.append(d, document.createTextNode(statusMeta.label));
+      statusSec.appendChild(badge);
+    }
+    pop.appendChild(statusSec);
+
+    // Work Type chips
+    const wtSec = document.createElement("div");
+    wtSec.className = "space-y-1.5";
+    const wtTitle = document.createElement("div");
+    wtTitle.className = "text-[11px] font-semibold text-slate-300";
+    wtTitle.textContent = "ประเภทงานตอนนี้";
+    wtSec.appendChild(wtTitle);
+
+    const wtGrid = document.createElement("div");
+    wtGrid.className = "flex flex-wrap gap-1.5";
+    const curWt = (user.work_type || "general").toLowerCase();
+    for (const wt of WORK_TYPE_OPTIONS) {
+      const active = wt.id === curWt;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.dataset.workTypeChip = wt.id;
+      chip.ariaPressed = String(active);
+      chip.className = [
+        "min-h-[36px] px-2.5 rounded-lg text-[11px] font-semibold border transition cursor-pointer",
+        active
+          ? "bg-indigo-600 border-indigo-400 text-white shadow-sm"
+          : "bg-slate-900/80 hover:bg-slate-800 border-slate-700/80 text-slate-300",
+      ].join(" ");
+      chip.textContent = wt.shortLabel;
+      chip.addEventListener("click", () => {
+        this.actions.onWorkTypeChange(wt.id);
+        this.profileMenuOpen = false;
+        this.render();
+      });
+      wtGrid.appendChild(chip);
+    }
+    wtSec.appendChild(wtGrid);
+    pop.appendChild(wtSec);
+
+    // Actions Footer: Dress-up 3D + Attendance History + Copy Invite (mobile) + Logout
+    const actionsRow = document.createElement("div");
+    actionsRow.className =
+      "pt-2.5 border-t border-slate-700/70 grid grid-cols-2 gap-1.5";
+
+    const customBtn = document.createElement("button");
+    customBtn.type = "button";
+    customBtn.dataset.openCustomize = "true";
+    customBtn.className =
+      "ws-touch-target px-3 rounded-xl bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-400/50 text-indigo-100 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer";
+    customBtn.append(
+      makeIcon(Icons.Palette, "w-4 h-4"),
+      document.createTextNode("แต่งตัว 3D")
+    );
+    customBtn.addEventListener("click", () => {
+      this.profileMenuOpen = false;
+      this.render();
+      this.actions.onOpenCustomize();
+    });
+
+    const histBtn = document.createElement("button");
+    histBtn.type = "button";
+    histBtn.dataset.openHistory = "true";
+    histBtn.className =
+      "ws-touch-target px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer";
+    histBtn.append(
+      makeIcon(Icons.History, "w-4 h-4 text-indigo-300"),
+      document.createTextNode("ประวัติเข้างาน")
+    );
+    histBtn.addEventListener("click", () => {
+      this.profileMenuOpen = false;
+      this.render();
+      this.actions.onOpenHistory();
+    });
+
+    const copyMobileBtn = document.createElement("button");
+    copyMobileBtn.type = "button";
+    copyMobileBtn.className =
+      "sm:hidden ws-touch-target px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer";
+    copyMobileBtn.append(
+      makeIcon(Icons.Copy, "w-4 h-4"),
+      document.createTextNode("คัดลอกลิงก์ห้อง")
+    );
+    copyMobileBtn.addEventListener("click", () => {
+      this.profileMenuOpen = false;
+      this.render();
+      this.actions.onCopyInvite();
+    });
+
     const logoutBtn = document.createElement("button");
     logoutBtn.type = "button";
-    logoutBtn.ariaLabel = "ออกจากระบบ";
-    logoutBtn.title = "ออกจากระบบ";
+    logoutBtn.dataset.logoutBtn = "true";
     logoutBtn.className =
-      "ws-touch-target px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition cursor-pointer";
-    logoutBtn.appendChild(makeIcon(Icons.LogOut, "w-4 h-4"));
-    logoutBtn.addEventListener("click", () => this.actions.onLogout());
-    rightGroup.appendChild(logoutBtn);
+      "sm:col-span-2 ws-touch-target px-3 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/40 text-rose-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer";
+    logoutBtn.append(
+      makeIcon(Icons.LogOut, "w-4 h-4"),
+      document.createTextNode("ออกจากระบบ")
+    );
+    logoutBtn.addEventListener("click", () => {
+      this.profileMenuOpen = false;
+      this.actions.onLogout();
+    });
 
-    bar.append(leftGroup, rightGroup);
-    this.root.replaceChildren(bar);
+    actionsRow.append(customBtn, histBtn, copyMobileBtn, logoutBtn);
+    pop.appendChild(actionsRow);
 
-    this.timerId = window.setInterval(() => {
-      if (this.timerEl) {
-        this.timerEl.textContent = this.computeElapsedFormatted();
-      }
-    }, 1000);
+    return pop;
   }
 
   private computeElapsedFormatted(): string {
     const s = this.summary;
-    if (!s || !s.clock_in_at) {
-      return "00:00:00";
-    }
+    if (!s || !s.clock_in_at) return "00:00:00";
 
     const nowMs = Date.now();
     const clockInMs = Date.parse(s.clock_in_at);

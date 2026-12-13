@@ -9,11 +9,11 @@ export class ToastManager {
     this.root = root;
   }
 
-  show(message: string, tone: ToastTone = "info", durationMs = 3800): void {
+  show(message: string, tone: ToastTone = "info", durationMs = 2600): void {
     const item = document.createElement("div");
     item.role = tone === "error" ? "alert" : "status";
     item.className = [
-      "pointer-events-auto flex items-center gap-2.5 w-full rounded-xl px-3.5 py-2.5 text-sm font-medium shadow-lg border transition-all duration-200",
+      "pointer-events-auto inline-flex items-center gap-2 max-w-full rounded-full pl-3.5 pr-2 py-1.5 text-xs font-semibold shadow-xl border backdrop-blur-md transition-all duration-200",
       this.toneClasses(tone),
     ].join(" ");
 
@@ -26,21 +26,21 @@ export class ToastManager {
 
     const iconWrap = document.createElement("span");
     iconWrap.className = "shrink-0";
-    iconWrap.appendChild(makeIcon(iconNode, "w-4 h-4"));
+    iconWrap.appendChild(makeIcon(iconNode, "w-3.5 h-3.5"));
 
     const text = document.createElement("span");
-    text.className = "flex-1 leading-snug";
+    text.className = "leading-snug truncate";
     text.textContent = message;
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.ariaLabel = "ปิดการแจ้งเตือน";
     closeBtn.className =
-      "ws-touch-target -mr-1.5 rounded-lg opacity-85 hover:opacity-100 hover:bg-white/10 active:scale-95 flex items-center justify-center transition cursor-pointer shrink-0";
-    closeBtn.appendChild(makeIcon(Icons.X, "w-4 h-4"));
+      "w-6 h-6 rounded-full opacity-75 hover:opacity-100 hover:bg-white/15 flex items-center justify-center transition cursor-pointer shrink-0";
+    closeBtn.appendChild(makeIcon(Icons.X, "w-3.5 h-3.5"));
 
     const dismiss = () => {
-      item.classList.add("opacity-0", "-translate-y-1");
+      item.classList.add("opacity-0", "-translate-y-1", "scale-95");
       window.setTimeout(() => item.remove(), 180);
     };
     closeBtn.addEventListener("click", dismiss);
@@ -59,13 +59,13 @@ export class ToastManager {
   private toneClasses(tone: ToastTone): string {
     switch (tone) {
       case "success":
-        return "bg-emerald-950/95 border-emerald-500/50 text-emerald-50";
+        return "bg-emerald-950/90 border-emerald-400/50 text-emerald-100";
       case "warning":
-        return "bg-amber-950/95 border-amber-500/50 text-amber-50";
+        return "bg-amber-950/90 border-amber-400/50 text-amber-100";
       case "error":
-        return "bg-red-950/95 border-red-500/60 text-red-50";
+        return "bg-rose-950/90 border-rose-400/55 text-rose-100";
       default:
-        return "bg-slate-900/95 border-indigo-500/50 text-slate-50";
+        return "bg-slate-900/90 border-indigo-400/45 text-slate-100";
     }
   }
 }

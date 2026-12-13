@@ -4,51 +4,78 @@ import { Icons, makeIcon } from "./icons";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+const NUMBERED_ZONES: { id: ZoneId; num: string; label: string }[] = [
+  { id: "reception", num: "1", label: "ต้อนรับ" },
+  { id: "work_zone", num: "2", label: "โต๊ะงาน" },
+  { id: "meeting_a", num: "3", label: "ประชุม A" },
+  { id: "meeting_b", num: "4", label: "ประชุม B" },
+  { id: "lounge", num: "5", label: "คาเฟ่" },
+];
+
 const ZONE_MINI_LABELS: Record<string, string> = {
-  reception: "ต้อนรับ",
-  work_zone: "โต๊ะงาน",
-  meeting_a: "ประชุม A",
-  meeting_b: "ประชุม B",
-  lounge: "คาเฟ่",
+  reception: "1 ต้อนรับ",
+  work_zone: "2 โต๊ะงาน",
+  meeting_a: "3 ประชุม A",
+  meeting_b: "4 ประชุม B",
+  lounge: "5 คาเฟ่",
 };
 
 function zoneColorCss(accentColor: number, active: boolean): string {
   const hex = `#${accentColor.toString(16).padStart(6, "0")}`;
-  return active ? `${hex}44` : `${hex}22`;
+  return active ? `${hex}4D` : `${hex}24`;
 }
 
 export class MinimapHud {
   private root: HTMLElement;
   private onJumpZone: (zoneId: ZoneId) => void;
+  private onOpenChange?: (open: boolean) => void;
 
   private selfUserId = "";
   private currentZone = "reception";
   private players: PlayerPresence[] = [];
-  private collapsed =
-    typeof window !== "undefined" ? window.innerWidth < 768 : false;
-  private userToggled = false;
+  // Start tucked away cleanly across all viewports so 85%+ of the game world is unobstructed; 1 click on แผนที่ opens Map + Zones 1-5!
+  private collapsed = true;
+  private visible = false;
 
   private lastRenderMs = 0;
   private throttleTimer: number | null = null;
 
   private panelEl: HTMLElement | null = null;
-  private toggleBtn: HTMLButtonElement | null = null;
   private dotsLayer: SVGGElement | null = null;
   private zoneRects = new Map<string, SVGRectElement>();
+  private zoneButtons = new Map<ZoneId, HTMLButtonElement>();
 
-  constructor(root: HTMLElement, onJumpZone: (zoneId: ZoneId) => void) {
+  constructor(
+    root: HTMLElement,
+    onJumpZone: (zoneId: ZoneId) => void,
+    onOpenChange?: (open: boolean) => void
+  ) {
     this.root = root;
     this.onJumpZone = onJumpZone;
+    this.onOpenChange = onOpenChange;
     this.buildShell();
+  }
 
-    window.addEventListener("resize", () => {
-      if (this.userToggled) return;
-      const shouldCollapse = window.innerWidth < 768;
-      if (shouldCollapse !== this.collapsed) {
-        this.collapsed = shouldCollapse;
-        this.syncCollapsed();
-      }
-    });
+  isOpen(): boolean {
+    return !this.collapsed;
+  }
+
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    this.syncCollapsed();
+  }
+
+  toggle(): boolean {
+    this.collapsed = !this.collapsed;
+    this.syncCollapsed();
+    this.onOpenChange?.(!this.collapsed);
+    return !this.collapsed;
+  }
+
+  setOpen(open: boolean): void {
+    this.collapsed = !open;
+    this.syncCollapsed();
+    this.onOpenChange?.(!this.collapsed);
   }
 
   setSelfUserId(userId: string): void {
@@ -90,28 +117,36 @@ export class MinimapHud {
   }
 
   private buildShell(): void {
-    const wrap = document.createElement("div");
-    wrap.className = "flex flex-col items-start gap-1.5";
-
     const panel = document.createElement("div");
+    panel.dataset.mapPanel = "true";
     panel.className =
-      "pointer-events-auto ws-panel rounded-2xl p-2 flex flex-col gap-1.5 w-[216px]";
+      "pointer-events-auto ws-popover rounded-2xl p-2.5 flex flex-col gap-2 w-[252px] max-w-[calc(100vw-24px)]";
     this.panelEl = panel;
 
+    // Header
     const header = document.createElement("div");
-    header.className = "flex items-center justify-between px-1";
+    header.className = "flex items-center justify-between gap-2 px-0.5";
     const title = document.createElement("span");
     title.className =
-      "text-[11px] font-bold text-slate-200 flex items-center gap-1.5";
+      "text-xs font-bold text-slate-100 flex items-center gap-1.5";
     title.append(
-      makeIcon(Icons.Compass, "w-3.5 h-3.5 text-indigo-300"),
-      document.createTextNode("แผนที่ออฟฟิศ")
+      makeIcon(Icons.Compass, "w-4 h-4 text-indigo-300"),
+      document.createTextNode("แผนที่ & วาร์ปโซน")
     );
-    const hint = document.createElement("span");
-    hint.className = "text-[10px] text-slate-400";
-    hint.textContent = "คลิกเพื่อวาร์ป";
-    header.append(title, hint);
 
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.ariaLabel = "ซ่อนแผนที่และปุ่มวาร์ปโซน";
+    closeBtn.title = "ซ่อนแผนที่";
+    closeBtn.className =
+      "min-w-[36px] min-h-[36px] rounded-xl text-slate-300 hover:text-white hover:bg-white/10 flex items-center justify-center transition cursor-pointer";
+    closeBtn.appendChild(makeIcon(Icons.X, "w-4 h-4"));
+    closeBtn.addEventListener("click", () => {
+      this.setOpen(false);
+    });
+    header.append(title, closeBtn);
+
+    // Interactive SVG Floorplan
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("viewBox", `0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`);
     svg.setAttribute("role", "img");
@@ -122,7 +157,7 @@ export class MinimapHud {
       "rounded-xl",
       "bg-slate-950/90",
       "border",
-      "border-slate-800",
+      "border-slate-800/90",
       "block"
     );
 
@@ -138,7 +173,7 @@ export class MinimapHud {
       rect.setAttribute("y", String(zone.bounds.y));
       rect.setAttribute("width", String(zone.bounds.width));
       rect.setAttribute("height", String(zone.bounds.height));
-      rect.setAttribute("rx", "20");
+      rect.setAttribute("rx", "24");
       rect.setAttribute(
         "fill",
         zoneColorCss(zone.accentColor, this.currentZone === zone.id)
@@ -149,9 +184,12 @@ export class MinimapHud {
 
       const label = document.createElementNS(SVG_NS, "text");
       label.setAttribute("x", String(zone.bounds.x + zone.bounds.width / 2));
-      label.setAttribute("y", String(zone.bounds.y + zone.bounds.height / 2 + 12));
+      label.setAttribute(
+        "y",
+        String(zone.bounds.y + zone.bounds.height / 2 + 14)
+      );
       label.setAttribute("text-anchor", "middle");
-      label.setAttribute("fill", "#CBD5E1");
+      label.setAttribute("fill", "#E2E8F0");
       label.setAttribute("font-size", "52");
       label.setAttribute("font-weight", "600");
       label.setAttribute("pointer-events", "none");
@@ -174,37 +212,61 @@ export class MinimapHud {
     this.dotsLayer = dotsGroup;
     svg.appendChild(dotsGroup);
 
+    // Compact Numbered Fast-Travel Chips (1..5) right inside the collapsible top map card!
+    const zoneGrid = document.createElement("div");
+    zoneGrid.dataset.topZonesBar = "true";
+    zoneGrid.className = "grid grid-cols-2 gap-1.5";
+    for (const z of NUMBERED_ZONES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.zoneJump = z.id;
+      btn.className = this.zoneChipClass(this.currentZone === z.id, z.id === "lounge");
+
+      const numBadge = document.createElement("span");
+      numBadge.dataset.numBadge = "true";
+      numBadge.className =
+        "w-5 h-5 rounded-md text-[10px] font-bold flex items-center justify-center shrink-0";
+      numBadge.textContent = z.num;
+
+      const lbl = document.createElement("span");
+      lbl.className = "truncate";
+      lbl.textContent = z.label;
+
+      btn.append(numBadge, lbl);
+      btn.addEventListener("click", () => {
+        this.onJumpZone(z.id);
+        if (window.innerWidth < 768) {
+          this.setOpen(false);
+        }
+      });
+      this.zoneButtons.set(z.id, btn);
+      zoneGrid.appendChild(btn);
+    }
+
+    // Legend
     const legend = document.createElement("div");
     legend.className =
-      "flex items-center justify-between px-1 text-[10px] text-slate-300";
+      "flex items-center justify-between px-1 pt-0.5 text-[10px] text-slate-300";
     legend.append(
       this.legendDot("bg-white ring-1 ring-indigo-400", "คุณ"),
       this.legendDot("bg-emerald-400", "ทีม"),
       this.legendDot("bg-sky-400", "AI")
     );
 
-    panel.append(header, svg, legend);
-
-    const toggleBtn = document.createElement("button");
-    toggleBtn.type = "button";
-    toggleBtn.ariaLabel = "เปิดหรือซ่อนแผนที่ออฟฟิศ";
-    toggleBtn.className =
-      "pointer-events-auto ws-panel ws-touch-target px-2.5 rounded-xl text-xs font-semibold text-slate-200 hover:text-white hover:bg-slate-800/90 flex items-center gap-1.5 transition cursor-pointer";
-    toggleBtn.append(
-      makeIcon(Icons.Compass, "w-4 h-4 text-indigo-300"),
-      document.createTextNode("แผนที่")
-    );
-    toggleBtn.addEventListener("click", () => {
-      this.userToggled = true;
-      this.collapsed = !this.collapsed;
-      this.syncCollapsed();
-    });
-    this.toggleBtn = toggleBtn;
-
-    wrap.append(panel, toggleBtn);
-    this.root.replaceChildren(wrap);
+    panel.append(header, svg, zoneGrid, legend);
+    this.root.replaceChildren(panel);
     this.syncCollapsed();
     this.syncZoneHighlights();
+  }
+
+  private zoneChipClass(active: boolean, spanTwo: boolean): string {
+    return [
+      "min-h-[38px] px-2 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 border transition cursor-pointer",
+      spanTwo ? "col-span-2 justify-center" : "",
+      active
+        ? "bg-indigo-600/35 border-indigo-400 text-white shadow-sm"
+        : "bg-slate-900/80 hover:bg-slate-800 border-slate-700/80 text-slate-200",
+    ].join(" ");
   }
 
   private legendDot(dotClass: string, text: string): HTMLElement {
@@ -217,9 +279,8 @@ export class MinimapHud {
   }
 
   private syncCollapsed(): void {
-    if (!this.panelEl || !this.toggleBtn) return;
-    this.toggleBtn.setAttribute("aria-expanded", String(!this.collapsed));
-    if (this.collapsed) {
+    if (!this.panelEl) return;
+    if (!this.visible || this.collapsed) {
       this.panelEl.classList.add("hidden");
     } else {
       this.panelEl.classList.remove("hidden");
@@ -229,11 +290,25 @@ export class MinimapHud {
   private syncZoneHighlights(): void {
     for (const zone of OFFICE_ZONES) {
       const rect = this.zoneRects.get(zone.id);
-      if (!rect) continue;
-      const active = this.currentZone === zone.id;
-      rect.setAttribute("fill", zoneColorCss(zone.accentColor, active));
-      rect.setAttribute("stroke", active ? "#818CF8" : "#475569");
-      rect.setAttribute("stroke-width", active ? "16" : "10");
+      if (rect) {
+        const active = this.currentZone === zone.id;
+        rect.setAttribute("fill", zoneColorCss(zone.accentColor, active));
+        rect.setAttribute("stroke", active ? "#818CF8" : "#475569");
+        rect.setAttribute("stroke-width", active ? "16" : "10");
+      }
+    }
+    for (const z of NUMBERED_ZONES) {
+      const btn = this.zoneButtons.get(z.id);
+      if (!btn) continue;
+      const active = this.currentZone === z.id;
+      btn.className = this.zoneChipClass(active, z.id === "lounge");
+      const badge = btn.querySelector<HTMLElement>("[data-num-badge]");
+      if (badge) {
+        badge.className = [
+          "w-5 h-5 rounded-md text-[10px] font-bold flex items-center justify-center shrink-0",
+          active ? "bg-indigo-500 text-white" : "bg-slate-800 text-indigo-300",
+        ].join(" ");
+      }
     }
   }
 
@@ -241,7 +316,6 @@ export class MinimapHud {
     if (!this.dotsLayer) return;
     const frag = document.createDocumentFragment();
 
-    // Render non-self first, self on top
     const ordered = [...this.players].sort((a, b) => {
       if (a.user_id === this.selfUserId) return 1;
       if (b.user_id === this.selfUserId) return -1;
@@ -256,7 +330,7 @@ export class MinimapHud {
         const halo = document.createElementNS(SVG_NS, "circle");
         halo.setAttribute("cx", String(p.x));
         halo.setAttribute("cy", String(p.y));
-        halo.setAttribute("r", "34");
+        halo.setAttribute("r", "36");
         halo.setAttribute("fill", "#6366F1");
         halo.setAttribute("fill-opacity", "0.35");
         frag.appendChild(halo);
